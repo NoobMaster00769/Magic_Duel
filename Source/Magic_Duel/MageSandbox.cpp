@@ -1,6 +1,5 @@
 #include "MageSandbox.h"
 #include "ArcaneWeaving.h"
-#include "DrawDebugHelpers.h"
 
 #include "AbilitySystemComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -143,19 +142,6 @@ void AMageSandboxHUD::DrawHUD()
     }
     DrawRect(White, X - 6, Y, 13, 1);
     DrawRect(White, X, Y - 6, 1, 13);
-    auto Mark = [&](UArcaneWeaving *C, FColor Color) {
-        if (!C || C->Phase != EWeavePhase::Casting)
-            return;
-        auto &T = C->Active();
-        if (T.Targeting == ESpellAim::Ground || T.Form == EWeaveForm::Self)
-        {
-            FVector P = T.Form == EWeaveForm::Self ? C->Mage()->GetActorLocation() - FVector(0, 0, 85) : C->Point;
-            DrawDebugCircle(GetWorld(), P, T.Radius, 48, Color, false, -1, 0, 5, FVector::ForwardVector,
-                            FVector::RightVector, false);
-        }
-    };
-    Mark(W, FColor::Cyan);
-    Mark(W->Other(), FColor::Red);
     FString Help = TEXT("Hold RMB draw   Release to aim   LMB cast / shard   Q cancel   MMB lock   Ctrl manual   Shift "
                         "dodge   B bot   R reset");
     if (W->Phase == EWeavePhase::Drawing)
@@ -198,8 +184,6 @@ void AMageSandboxHUD::DrawHUD()
     }
     if (W->Phase == EWeavePhase::Ready && W->Active().Targeting == ESpellAim::Ground)
     {
-        DrawDebugCircle(GetWorld(), W->TargetPoint(W->Active()), W->Active().Radius, 40, FColor::Green, false, -1, 0, 4,
-                        FVector::ForwardVector, FVector::RightVector, false);
         Text(FString::Printf(TEXT("Range %.0f m"), W->Active().SpeedOrRange / 100), X - 52, Y + 33, Gold);
     }
     DrawRect(Ink, 0, Y * 2 - 39, X * 2, 39);

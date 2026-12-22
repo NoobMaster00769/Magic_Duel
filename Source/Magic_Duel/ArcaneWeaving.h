@@ -7,6 +7,7 @@
 
 struct FOnAttributeChangeData;
 class AMageCharacter;
+class AWeaveForm;
 class UMageSpellVfx;
 class UNiagaraSystem;
 class USoundBase;
@@ -164,11 +165,63 @@ struct FTechnique
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TObjectPtr<USoundBase> Sound;
 };
 
+UENUM(BlueprintType)
+enum class EInkMoment : uint8
+{
+    Body,
+    Burst,
+    Motion,
+    Beam,
+    Orbit,
+    Trail
+};
+
+USTRUCT(BlueprintType)
+struct FSpellStroke
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere) FString Label;
+    UPROPERTY(EditAnywhere) EInkMoment Moment = EInkMoment::Body;
+    UPROPERTY(EditAnywhere) TObjectPtr<class UStaticMesh> Mesh;
+    UPROPERTY(EditAnywhere) TObjectPtr<class UMaterialInterface> Surface;
+    // Local centre, full extents in cm, and local Euler angles. +X faces down range.
+    UPROPERTY(EditAnywhere) FVector From = FVector::ZeroVector;
+    UPROPERTY(EditAnywhere) FVector To = FVector::ZeroVector;
+    UPROPERTY(EditAnywhere) FVector Size = FVector(100);
+    UPROPERTY(EditAnywhere) FVector EndScale = FVector::OneVector;
+    UPROPERTY(EditAnywhere) FRotator Tilt = FRotator::ZeroRotator;
+    UPROPERTY(EditAnywhere) FRotator Spin = FRotator::ZeroRotator;
+    UPROPERTY(EditAnywhere, meta = (ClampMin = "1", ClampMax = "16")) int32 Copies = 1;
+    UPROPERTY(EditAnywhere) float Sweep = 360;
+    UPROPERTY(EditAnywhere) float Bearing = 0;
+    UPROPERTY(EditAnywhere) float Revolution = 0;
+    UPROPERTY(EditAnywhere) float Delay = 0;
+    UPROPERTY(EditAnywhere) float Stagger = 0;
+    UPROPERTY(EditAnywhere) float Seconds = .35f;
+    UPROPERTY(EditAnywhere) float Rise = .04f;
+    UPROPERTY(EditAnywhere) float Fall = .12f;
+    UPROPERTY(EditAnywhere) float Pulse = 0;
+    UPROPERTY(EditAnywhere) bool MatchRadius = false;
+};
+struct FPlayingStroke
+{
+    TWeakObjectPtr<class UStaticMeshComponent> Part;
+    FSpellStroke Style;
+    FVector Origin;
+    FQuat Frame;
+    FVector Fit;
+    float Birth;
+    ETechnique Spell;
+};
 USTRUCT(BlueprintType)
 struct FInkCue
 {
     GENERATED_BODY()
     UPROPERTY(VisibleAnywhere) ETechnique Spell = ETechnique::ArcBolt;
+    UPROPERTY(EditAnywhere) bool UseStrokes = true;
+    UPROPERTY(EditAnywhere) bool ShowTravel = true;
+    UPROPERTY(EditAnywhere) bool ShowBurst = true;
+    UPROPERTY(EditAnywhere, meta = (TitleProperty = "Label")) TArray<FSpellStroke> Strokes;
     UPROPERTY(EditAnywhere) TObjectPtr<UMageSpellVfx> Look;
     UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Charge;
     UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Travel;
@@ -199,6 +252,19 @@ struct FWeaveRules
 {
     GENERATED_BODY()
     FWeaveRules();
+    UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0")) float StormLiftHeight = 360;
+    UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = ".05")) float StormLiftSeconds = .29f;
+    UPROPERTY(EditAnywhere, Category = "Meteor", meta = (ClampMin = "100")) float DropHeight = 1100;
+    UPROPERTY(EditAnywhere, Category = "Meteor", meta = (ClampMin = "10")) float RockRadius = 96;
+    UPROPERTY(EditAnywhere, Category = "Meteor") bool UseParticleTrail = false;
+    UPROPERTY(EditAnywhere, Category = "Meteor") TObjectPtr<class UMaterialInterface> MeteorTail;
+    UPROPERTY(EditAnywhere, Category = "Meteor", meta = (ClampMin = "0")) float TailLength = 3.7f;
+    UPROPERTY(EditAnywhere, Category = "Presentation") FLinearColor FriendlyMark = FLinearColor(.13f, .76f, 1);
+    UPROPERTY(EditAnywhere, Category = "Presentation") FLinearColor EnemyMark = FLinearColor(1, .045f, .016f);
+    UPROPERTY(EditAnywhere, Category = "Meteor") float MeteorSpin = 225;
+    UPROPERTY(EditAnywhere, Category = "Meteor") TObjectPtr<class UStaticMesh> MeteorMesh;
+    UPROPERTY(EditAnywhere, Category = "Meteor") TObjectPtr<class UMaterialInterface> MeteorSurface;
+    UPROPERTY(EditAnywhere, Category = "Meteor") TObjectPtr<class UMaterialInterface> WarningMaterial;
     UPROPERTY(EditAnywhere, Category = "Inscription") float DrawTimeout = 6;
     UPROPERTY(EditAnywhere, Category = "Inscription") float Closure = .32f;
     UPROPERTY(EditAnywhere, Category = "Inscription") float MinExtent = 18;
@@ -398,6 +464,11 @@ class UArcaneWeaving : public UActorComponent
 
   private:
     friend class FWeaveTest;
+    friend class FSpellReel;
+    TArray<FPlayingStroke> Playing;
+    void DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Site, AWeaveForm *Form = nullptr);
+    void UpdateStrokes(bool Clear = false);
+    UFUNCTION(NetMulticast, Unreliable) void MotionInk(ETechnique Spell);
     friend class AWeaveForm;
     FInscriptionTrace LocalInk, Painted, SavedInk, LocalBase;
     TArray<FIntPoint> Stroke;
@@ -411,6 +482,8 @@ class UArcaneWeaving : public UActorComponent
     int32 Sequence = 0;
     float NextSample = 0, NextPreview = 0, FadeStart = -1, LastAura = -10;
     FVector2D MousePath = FVector2D::ZeroVector;
+    UPROPERTY() TObjectPtr<class UStaticMeshComponent> AimDisc;
+    UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> AimMaterial;
     UPROPERTY() TObjectPtr<class UStaticMeshComponent> Plate;
     UPROPERTY(Transient) TMap<int32, TObjectPtr<class UMaterialInstanceDynamic>> SealMIDs;
     UPROPERTY(Transient) TArray<TObjectPtr<class UNiagaraSystem>> WarmAuras;
@@ -467,8 +540,11 @@ class AWeaveForm : public AActor
     UPROPERTY(Replicated) float Radius = 20;
     UPROPERTY(Replicated) float Integrity = 0;
     UPROPERTY() TObjectPtr<UArcaneWeaving> Source;
-    FVector Velocity, Start, Goal;
-    float Birth = 0, Expires = 0, Next = 0, Scale = 1;
+    FVector Velocity = FVector::ZeroVector, Start = FVector::ZeroVector;
+    UPROPERTY(Replicated) FVector Goal = FVector::ZeroVector;
+    UPROPERTY(Replicated) float Birth = 0;
+    UPROPERTY(Replicated) float Expires = 0;
+    float Next = 0, Scale = 1;
     int32 Index = 0;
     float Applied = 0;
     bool Hit = false, Reflected = false;
@@ -478,5 +554,9 @@ class AWeaveForm : public AActor
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Props) const override;
 
   private:
+    void ShowMeteor();
+    UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> Tail;
+    UPROPERTY() TObjectPtr<class UStaticMeshComponent> Rock;
+    UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> Warning;
     bool Shown = false;
 };

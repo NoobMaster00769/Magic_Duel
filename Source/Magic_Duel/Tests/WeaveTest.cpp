@@ -103,6 +103,40 @@ bool FWeaveTest::RunTest(const FString &Parameters)
             }
             AddInfo(FString::Printf(TEXT("Verified %d live styled systems"), Seen.Num()));
         }
+        if (Step == 103)
+        {
+            FScreenshotRequest::RequestScreenshot(
+                FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("StormRise.png")), false, false);
+            W->Enter(P::Drawing, 3);
+            TestTrue(TEXT("Automatic storm lift"), M->GetActorLocation().Z > AirStart.Z + 150);
+            AirStart = M->GetActorLocation();
+            Input(W->Rules.JumpKey, IE_Pressed);
+            Input(EKeys::D, IE_Pressed);
+            Step = 101;
+            Wait = W->Now() + .26f;
+            return false;
+        }
+        if (Step == 104 || Step == 105)
+        {
+            AWeaveForm *Meteor = nullptr;
+            for (TActorIterator<AWeaveForm> It(World); It; ++It)
+                if (It->Kind == EFormKind::Meteor)
+                    Meteor = *It;
+            if (Step == 105)
+            {
+                TestNull(TEXT("Impact consumes meteor"), Meteor);
+                Step = 46;
+                return false;
+            }
+            if (!TestNotNull(TEXT("Descending meteor"), Meteor))
+                return true;
+            TestTrue(TEXT("Rock descends"), Meteor->GetActorLocation().Z < AirStart.Z - 120);
+            FScreenshotRequest::RequestScreenshot(
+                FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("ForgeFall.png")), false, false);
+            Step = 105;
+            Wait = Meteor->Expires + .12f;
+            return false;
+        }
         if (Step == 101)
         {
             TestTrue(TEXT("Stormflight climbs"), M->GetActorLocation().Z > AirStart.Z + 12);
@@ -439,6 +473,13 @@ bool FWeaveTest::RunTest(const FString &Parameters)
             TestTrue(TEXT("Startup"), W->Phase == P::Casting);
             W->Command(C::Dodge);
             TestTrue(TEXT("Committed"), W->Phase == P::Casting);
+            // Exercise real windup, ground marks and release timing on the two presentation captures.
+            if (I == 16 || I == 22)
+            {
+                Wait = W->Until + .10f;
+                ++Step;
+                return false;
+            }
             W->Until = W->Now();
             const bool Delayed = I == 7 || I == 17 || I == 19 || I == 20 || I == 26;
             Wait = W->Now() + (Delayed ? .99f : .1f);
@@ -456,14 +497,28 @@ bool FWeaveTest::RunTest(const FString &Parameters)
                 TestTrue(TEXT("Full flight enabled"), M->GetCharacterMovement()->IsFlying());
                 if (I == 16)
                 {
-                    W->Enter(P::Drawing, 3);
                     AirStart = M->GetActorLocation();
-                    Input(W->Rules.JumpKey, IE_Pressed);
-                    Input(EKeys::D, IE_Pressed);
-                    Wait = W->Now() + .26f;
-                    Step = 101;
+                    Wait = W->Now() + .30f;
+                    Step = 103;
                     return false;
                 }
+            }
+            if (I == 21)
+                Wait = W->Now() + 2.f; // Let the previous burst clear before the meteor capture.
+            if (I == 22)
+            {
+                for (TActorIterator<AWeaveForm> It(World); It; ++It)
+                    if (It->Kind == EFormKind::Meteor)
+                    {
+                        TestEqual(TEXT("Meteor has solid body"),
+                                  It->GetComponentsByTag(UStaticMeshComponent::StaticClass(), TEXT("ForgeRock")).Num(),
+                                  1);
+                        AirStart = It->GetActorLocation();
+                        Wait = It->Birth + .73f;
+                        Step = 104;
+                        return false;
+                    }
+                AddError(TEXT("Missing meteor"));
             }
             if (I == 24)
             {

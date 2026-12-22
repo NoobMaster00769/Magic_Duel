@@ -4,6 +4,7 @@
 #include "DrawDebugHelpers.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/RootMotionSource.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerStart.h"
@@ -29,9 +30,12 @@ using Cmd = EWeaveCommand;
 void UArcaneWeaving::Cue_Implementation(Tech Id, FVector Where)
 {
     auto &T = Def(Id);
-    if (T.Burst)
+    DrawStrokes(Id, EInkMoment::Burst, Where);
+    if (T.Form == EWeaveForm::Ray)
+        DrawStrokes(Id, EInkMoment::Beam, Where);
+    const auto *CueArt = Art(Id);
+    if (T.Burst && (!CueArt || CueArt->ShowBurst))
     {
-        const auto *CueArt = Art(Id);
         FMageNiagaraLook Burst = T.Look ? T.Look->Impact : FMageNiagaraLook{};
         Burst.System = T.Burst;
         Burst.Scale = CueArt ? CueArt->BurstScale : 1;
@@ -90,6 +94,10 @@ void UArcaneWeaving::Release()
         Mage()->GetCastingHandOrigin(*T.Look, Dir, Hand);
     Mage()->PlaySpellPresentation(FGameplayTag::RequestGameplayTag(T.AnimationTag, false), Dir, T.Look, T.CastAnimation,
                                   T.Recovery);
+    if (const auto *Style = Art(Id);
+        Style && Style->UseStrokes &&
+        Style->Strokes.ContainsByPredicate([](const auto &Layer) { return Layer.Moment == EInkMoment::Motion; }))
+        MotionInk(Id);
     float Scale = 1;
     if (Charge > Time && T.Amplifiable)
     {
@@ -133,6 +141,7 @@ void UArcaneWeaving::Release()
             Direction *= Rules.RushMultiplier;
         if (Id == Tech::ThunderDive)
         {
+            Mage()->GetCharacterMovement()->RemoveRootMotionSource(TEXT("StormLift"));
             Flight = FloatEnd = 0;
             Takeoff = Time;
         }
@@ -149,12 +158,21 @@ void UArcaneWeaving::Release()
         SetMovement();
         Mage()->GetCharacterMovement()->Velocity.Z = T.SpeedOrRange;
         break;
-    case Tech::Stormflight:
+    case Tech::Stormflight: {
         Flight = Time + T.Duration;
         Shots = Rules.AirShots;
         SetMovement();
-        Mage()->GetCharacterMovement()->Velocity.Z = 180;
+        auto *Move = Mage()->GetCharacterMovement();
+        Move->Velocity.Z = 0;
+        auto Lift = MakeShared<FRootMotionSource_ConstantForce>();
+        Lift->InstanceName = TEXT("StormLift");
+        Lift->AccumulateMode = ERootMotionAccumulateMode::Additive;
+        Lift->Duration = FMath::Clamp(Rules.StormLiftSeconds, .05f, FMath::Max(.05f, T.Duration));
+        Lift->Force = FVector::UpVector * Rules.StormLiftHeight / Lift->Duration;
+        Move->RemoveRootMotionSource(Lift->InstanceName);
+        Move->ApplyRootMotionSource(Lift);
         break;
+    }
     case Tech::Repulse:
         for (TActorIterator<AWeaveForm> F(GetWorld()); F; ++F)
             if (F->Kind == EFormKind::Bolt && F->Source != this && Def(F->Id).Deflectable && !F->Reflected &&
@@ -221,7 +239,18 @@ void UArcaneWeaving::Release()
         Field(Id, Point);
         return;
     case Tech::MeteorForge:
-        Field(Id, Hand);
+        // Keep the falling body in the sight line and below overhead cover.
+        {
+            const FVector Top =
+                Point + FVector::UpVector * Rules.DropHeight - Dir.GetSafeNormal2D() * Rules.DropHeight * .22;
+            FHitResult Roof;
+            FCollisionQueryParams Query(NAME_None, false, Mage());
+            Query.AddIgnoredActor(Rival);
+            const bool Covered = GetWorld()->LineTraceSingleByChannel(Roof, Point, Top, ECC_WorldStatic, Query);
+            FVector Spawn = Covered ? Roof.ImpactPoint - FVector::UpVector * Rules.RockRadius : Top;
+            Spawn.Z = FMath::Max(Spawn.Z, Point.Z + Rules.RockRadius);
+            Field(Id, Spawn);
+        }
         return;
     case Tech::Supernova:
     case Tech::SteamVeil:

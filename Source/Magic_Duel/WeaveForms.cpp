@@ -27,6 +27,10 @@ using PhaseType = EWeavePhase;
 using Cmd = EWeaveCommand;
 
 #include "Components/BoxComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/ConstructorHelpers.h"
 
 AWeaveForm::AWeaveForm()
 {
@@ -42,6 +46,9 @@ void AWeaveForm::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifeti
     DOREPLIFETIME(AWeaveForm, Kind);
     DOREPLIFETIME(AWeaveForm, Radius);
     DOREPLIFETIME(AWeaveForm, Integrity);
+    DOREPLIFETIME_CONDITION(AWeaveForm, Goal, COND_InitialOnly);
+    DOREPLIFETIME_CONDITION(AWeaveForm, Birth, COND_InitialOnly);
+    DOREPLIFETIME_CONDITION(AWeaveForm, Expires, COND_InitialOnly);
 }
 void AWeaveForm::Init(UArcaneWeaving *W, Tech Spell, EFormKind Type, FVector Location, float Life)
 {
@@ -59,6 +66,53 @@ void AWeaveForm::Init(UArcaneWeaving *W, Tech Spell, EFormKind Type, FVector Loc
         Integrity = W->Rules.PrisonHP;
     if ((Kind == EFormKind::Field && Id != Tech::Supernova && Id != Tech::ThermalShock) || Kind == EFormKind::Prison)
         W->Impact(Id, Location);
+}
+void AWeaveForm::ShowMeteor()
+{
+    const auto &Rules = Source->Rules;
+    auto MakeMesh = [this](UStaticMesh *Mesh) {
+        auto *Part = NewObject<UStaticMeshComponent>(this);
+        Part->SetupAttachment(RootComponent);
+        Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Part->SetCanEverAffectNavigation(false);
+        Part->SetStaticMesh(Mesh);
+        Part->RegisterComponent();
+        return Part;
+    };
+    if (Rules.MeteorMesh)
+    {
+        Rock = MakeMesh(Rules.MeteorMesh);
+        Rock->ComponentTags.Add(TEXT("ForgeRock"));
+        const auto Bounds = Rules.MeteorMesh->GetBounds();
+        float Size = Rules.RockRadius / FMath::Max(1., double(Bounds.SphereRadius));
+        Rock->SetRelativeScale3D(FVector(Size));
+        for (int i = 0; i < Rock->GetNumMaterials(); ++i)
+            Rock->SetMaterial(i, Rules.MeteorSurface);
+    }
+    if (!Rules.UseParticleTrail && Rules.MeteorTail && Rules.TailLength > 0)
+    {
+        Tail = UMaterialInstanceDynamic::Create(Rules.MeteorTail, this);
+        const FVector Upstream = (GetActorLocation() - Goal).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+        const double Length = Rules.TailLength * Rules.RockRadius;
+        for (float Roll : {0.f, 90.f})
+        {
+            auto *Ribbon = MakeMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")));
+            auto Rot = Upstream.Rotation();
+            Rot.Roll = Roll;
+            Ribbon->SetRelativeTransform(FTransform(Rot, Upstream * (Length * .5 + Rules.RockRadius * .18),
+                                                    FVector(Length * .01, Rules.RockRadius * .022, 1)));
+            Ribbon->SetMaterial(0, Tail);
+            Ribbon->SetCastShadow(false);
+        }
+    }
+    if (Rules.WarningMaterial)
+    {
+        auto *Disc = MakeMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")));
+        Disc->SetAbsolute(true, true, true);
+        Disc->SetWorldTransform(FTransform(FQuat::Identity, Goal, FVector(Radius / 47.f)));
+        Disc->SetCastShadow(false);
+        Warning = Disc->CreateDynamicMaterialInstance(0, Rules.WarningMaterial);
+    }
 }
 void AWeaveForm::Tick(float Dt)
 {
@@ -81,9 +135,23 @@ void AWeaveForm::Tick(float Dt)
     if (!Shown)
     {
         Shown = true;
+        if (Kind == EFormKind::Meteor && GetNetMode() != NM_DedicatedServer)
+            ShowMeteor();
         auto *System = T.Travel.Get();
         if (!System && T.Look)
             System = (Kind == EFormKind::Field ? T.Look->Field.System : T.Look->Flight.System).Get();
+        if (Kind == EFormKind::Meteor && !Source->Rules.UseParticleTrail)
+            System = nullptr;
+        if (const auto *Style = Source->Art(Id); Style && Style->UseStrokes)
+        {
+            Source->DrawStrokes(Id,
+                                Kind == EFormKind::Orbit   ? EInkMoment::Orbit
+                                : Kind == EFormKind::Trail ? EInkMoment::Trail
+                                                           : EInkMoment::Body,
+                                GetActorLocation(), this);
+            if (!Style->ShowTravel)
+                System = nullptr;
+        }
         if (System && GetNetMode() != NM_DedicatedServer)
             if (auto *FX = UNiagaraFunctionLibrary::SpawnSystemAttached(System, RootComponent, NAME_None,
                                                                         FVector::ZeroVector, FRotator::ZeroRotator,
@@ -103,6 +171,21 @@ void AWeaveForm::Tick(float Dt)
                 Box->RegisterComponent();
             }
         }
+    }
+    if (Rock || Tail || Warning)
+    {
+        const float Progress = FMath::Clamp((Source->Now() - Birth) / FMath::Max(.01f, Expires - Birth), 0.f, 1.f);
+        if (Tail)
+            Tail->SetScalarParameterValue(TEXT("Progress"), Progress);
+        if (Rock)
+        {
+            const float Angle = Progress * Source->Rules.MeteorSpin;
+            const FRotator Spin(Angle, .42 * Angle, -.74 * Angle);
+            Rock->SetRelativeLocationAndRotation(
+                -Spin.RotateVector(Rock->GetStaticMesh()->GetBounds().Origin * Rock->GetRelativeScale3D()), Spin);
+        }
+        if (Warning)
+            Warning->SetScalarParameterValue(TEXT("Progress"), Progress);
     }
     if (HasAuthority())
         Simulate(Dt);
@@ -204,7 +287,8 @@ void AWeaveForm::Simulate(float Dt)
     }
     else if (Kind == EFormKind::Meteor)
     {
-        SetActorLocation(FMath::Lerp(Start, Goal, A) + FVector(0, 0, 3600 * A * (1 - A)));
+        const FVector Contact = Goal + FVector::UpVector * Source->Rules.RockRadius * .67;
+        SetActorLocation(FMath::Lerp(Start, Contact, A * (.23f + .77f * A)));
         if (A >= 1)
         {
             Source->Impact(Id, Goal);

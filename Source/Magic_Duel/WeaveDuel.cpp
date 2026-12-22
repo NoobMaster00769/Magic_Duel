@@ -250,12 +250,14 @@ void UArcaneWeaving::ResetRound(bool NewMatch)
     for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
         if (It->Source == this)
             It->Destroy();
+    UpdateStrokes(true);
     Feedback.Reset();
     if (NewMatch)
         Wins = 0;
     Mage()->CancelSpellPresentation(FGameplayTag::RequestGameplayTag(Active().AnimationTag, false));
     auto *Move = Mage()->GetCharacterMovement();
     Move->RemoveRootMotionSource(TEXT("MageGroundedDodge"));
+    Move->RemoveRootMotionSource(TEXT("StormLift"));
     Move->StopMovementImmediately();
     Mage()->StopJumping();
 

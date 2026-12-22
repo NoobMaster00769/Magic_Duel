@@ -1,11 +1,13 @@
-// Three pigment bands over a midnight keyline. Retain the source's animated intensity envelope.
-float3 rgb=OriginalRGB;
-rgb=max(rgb,0);
+// Preserve the animated mask but compress hot particle colours before the ink cut.
+float3 rgb=max(OriginalRGB,0);
 float v=max(rgb.r,max(rgb.g,rgb.b));
-float t=(v*Exposure)/(v*Exposure+.85);
-float w=max(.002,Edge);
-float3 color=lerp(Ink.rgb,Shade.rgb,smoothstep(.055,.13,t));
-color=lerp(color,Pigment.rgb,smoothstep(Cut-w,Cut+w,t));
-color=lerp(color,Paper.rgb,smoothstep(Highlight-w,Highlight+w,t));
-float3 printed=color*min(max(.01,Peak),.75+v*.62)*saturate(v*8);
-return lerp(rgb,printed,saturate(Blend));
+float light=v*max(.001,Exposure);
+float t=light/(light+1.45);
+float w=clamp(Edge*.4,.003,.15);
+float3 shadow=lerp(Ink.rgb,Shade.rgb*.58,smoothstep(.08,.14,t));
+float3 painted=lerp(shadow,Pigment.rgb*.84,smoothstep(Cut-w,Cut+w,t));
+float3 core=lerp(Pigment.rgb,Paper.rgb,.73);
+painted=lerp(painted,core,smoothstep(Highlight-w,Highlight+w,t));
+float power=min(max(.01,Peak),.7+1.05*t);
+float3 source=rgb/max(1.,v/max(.01,Peak));
+return lerp(source,painted*power*smoothstep(.02,.18,v),saturate(Blend));

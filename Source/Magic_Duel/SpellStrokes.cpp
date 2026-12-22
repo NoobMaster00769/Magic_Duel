@@ -1,0 +1,117 @@
+#include "ArcaneWeaving.h"
+#include "MageCharacter.h"
+#include "MageSpellVfx.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
+
+void UArcaneWeaving::MotionInk_Implementation(ETechnique Spell)
+{
+    DrawStrokes(Spell, EInkMoment::Motion, Mage()->GetActorLocation());
+}
+
+void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Site, AWeaveForm *Form)
+{
+    const auto *CueArt = Art(Spell);
+    if (!CueArt || !CueArt->UseStrokes || GetNetMode() == NM_DedicatedServer)
+        return;
+    const auto &T = Def(Spell);
+    FVector Anchor = Site;
+    FQuat Frame = FQuat::Identity;
+    double BeamLength = 0;
+    if (Moment == EInkMoment::Beam)
+    {
+        FVector Hand = Mage()->GetActorLocation();
+        if (T.Look)
+            Mage()->GetCastingHandOrigin(*T.Look, (Site - Hand).GetSafeNormal(), Hand);
+        Frame = (Site - Hand).Rotation().Quaternion();
+        BeamLength = FVector::Distance(Site, Hand);
+        Anchor = (Hand + Site) * .5;
+    }
+    if (Form)
+        Anchor = FVector::ZeroVector;
+    for (const auto &S : CueArt->Strokes)
+    {
+        if (S.Moment != Moment || !S.Mesh || !S.Surface || S.Seconds <= 0)
+            continue;
+        const FVector Extent = (S.Mesh->GetBounds().BoxExtent * 2).ComponentMax(FVector(.01));
+        for (int32 i = 0; i < FMath::Clamp(S.Copies, 1, 16) && Playing.Num() < 128; ++i)
+        {
+            auto *C = NewObject<UStaticMeshComponent>(Form ? static_cast<AActor *>(Form) : Mage());
+            C->SetMobility(EComponentMobility::Movable);
+            C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            C->SetGenerateOverlapEvents(false);
+            C->SetCanEverAffectNavigation(false);
+            C->SetCastShadow(false);
+            C->SetVisibleInRayTracing(false);
+            C->SetStaticMesh(S.Mesh);
+            for (int32 j = 0; j < C->GetNumMaterials(); ++j)
+                C->SetMaterial(j, S.Surface);
+            C->SetVisibility(false);
+            if (Form)
+                C->SetupAttachment(Form->GetRootComponent());
+            C->RegisterComponent();
+            auto &P = Playing.AddDefaulted_GetRef();
+            P.Part = C;
+            P.Style = S;
+            P.Origin = Anchor;
+            P.Frame = Frame;
+            P.Spell = Spell;
+            P.Style.Bearing += i * S.Sweep / FMath::Max(1, S.Copies);
+            if (Moment == EInkMoment::Beam)
+                P.Style.Size.X = BeamLength;
+            if (S.MatchRadius)
+            {
+                P.Style.From *= T.Radius;
+                P.Style.To *= T.Radius;
+                P.Style.Size.X *= T.Radius;
+                P.Style.Size.Y *= T.Radius;
+            }
+            P.Fit = P.Style.Size / Extent;
+            if (Extent.Z < .1)
+                P.Fit.Z = 1;
+            P.Birth = (Form ? Form->Birth : Now()) + S.Delay + i * S.Stagger;
+        }
+    }
+}
+void UArcaneWeaving::UpdateStrokes(bool Clear)
+{
+    if (Playing.IsEmpty())
+        return;
+    const float Time = Now();
+    for (int32 i = Playing.Num() - 1; i >= 0; --i)
+    {
+        auto &P = Playing[i];
+        auto &S = P.Style;
+        auto *C = P.Part.Get();
+        const float Age = Time - P.Birth;
+        const bool Stopped =
+            S.Moment == EInkMoment::Motion && ((P.Spell == ETechnique::Stormflight && Flight <= Time) ||
+                                               (P.Spell == ETechnique::Overcharge && Charge <= Time));
+        if (!C || Clear || Stopped || Age >= S.Seconds)
+        {
+            if (C)
+                C->DestroyComponent();
+            Playing.RemoveAtSwap(i, 1, EAllowShrinking::No);
+            continue;
+        }
+        if (Age < 0)
+            continue;
+        const float T = Age / S.Seconds;
+        float Weight = FMath::SmoothStep(0.f, FMath::Max(.001f, S.Rise), Age) *
+                       FMath::SmoothStep(0.f, FMath::Max(.001f, S.Fall), S.Seconds - Age);
+        if (S.Pulse > 0)
+            Weight *= 1 + .09f * FMath::Sin(Age * S.Pulse * 2 * PI);
+        const FVector Scale = P.Fit * FMath::Lerp(FVector::OneVector, S.EndScale, T) * FMath::Max(.001f, Weight);
+        const bool Ride = S.Moment == EInkMoment::Motion;
+        const FVector O = Ride ? Mage()->GetActorLocation() : P.Origin;
+        const FQuat Axis =
+            (Ride ? Mage()->GetActorQuat() : P.Frame) * FRotator(0, S.Bearing + S.Revolution * Age, 0).Quaternion();
+        const FQuat R = Axis * (S.Tilt + S.Spin * Age).Quaternion();
+        const FVector Center = O + Axis.RotateVector(FMath::Lerp(S.From, S.To, T));
+        C->SetRelativeTransform(
+            FTransform(R, Center - R.RotateVector(C->GetStaticMesh()->GetBounds().Origin * Scale), Scale));
+        if (!C->IsVisible())
+            C->SetVisibility(true);
+    }
+}

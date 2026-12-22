@@ -614,13 +614,13 @@ bool FMageMannyAnimationTest::RunTest(const FString& Parameters)
 			TestTime = World->GetTimeSeconds() + 0.095;
 			return false;
 		}
-		const FVector RightHand = Mesh->GetSocketLocation(TEXT("hand_r"));
-		const FVector LeftHand = Mesh->GetSocketLocation(TEXT("hand_l"));
+		const FVector RightPalmPosition = Mesh->GetSocketLocation(TEXT("hand_r"));
+		const FVector LeftPalmPosition = Mesh->GetSocketLocation(TEXT("hand_l"));
 		const FVector RightShoulder = Mesh->GetSocketLocation(TEXT("upperarm_r"));
 		const FVector LeftShoulder = Mesh->GetSocketLocation(TEXT("upperarm_l"));
 		if (Phase == EPhase::MeasureArc)
 		{
-			const double RightReach = FVector::DotProduct(RightHand - RightShoulder, Aim);
+			const double RightReach = FVector::DotProduct(RightPalmPosition - RightShoulder, Aim);
 			TestTrue(FString::Printf(TEXT("Arc Bolt extends the right hand along aim (%.1f cm)"), RightReach), RightReach > 48.0);
 			Pawn->PlaySpellPresentation(MageTags::SingularitySeed, Aim);
 			Phase = EPhase::MeasureSeed;
@@ -629,10 +629,10 @@ bool FMageMannyAnimationTest::RunTest(const FString& Parameters)
 		}
 		if (Phase == EPhase::MeasureSeed)
 		{
-			const double Separation = FVector::Distance(RightHand, LeftHand);
+			const double Separation = FVector::Distance(RightPalmPosition, LeftPalmPosition);
 			TestTrue(FString::Printf(TEXT("Singularity Seed brings both hands forward around the aim (%.1f cm apart)"), Separation),
-				Separation < 34.0 && FVector::DotProduct(RightHand - RightShoulder, Aim) > 22.0
-				&& FVector::DotProduct(LeftHand - LeftShoulder, Aim) > 22.0);
+				Separation < 34.0 && FVector::DotProduct(RightPalmPosition - RightShoulder, Aim) > 22.0
+				&& FVector::DotProduct(LeftPalmPosition - LeftShoulder, Aim) > 22.0);
 			Pawn->PlayDodgePresentation();
 			Phase = EPhase::MeasureDodge;
 			TestTime = World->GetTimeSeconds() + 0.08;

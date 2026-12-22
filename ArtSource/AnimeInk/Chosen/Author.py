@@ -109,11 +109,8 @@ def paint(m):
         painted=True
     if alpha:
         x,y=mat.get_material_expression_node_position(alpha)
-        args=[('Coverage',alpha,ao),param('EdgeWeight',.37,x+300,y+250)]
-        fx=custom(m,'Preserve fades and sharpen brush silhouette',"""
-float a=saturate(Coverage);
-float cut=.22*smoothstep(.05,.13,a)+.43*smoothstep(.27,.36,a)+.35*smoothstep(.65,.78,a);
-return lerp(a,cut,saturate(EdgeWeight));""",args,x+720,y)
+        args=[('Coverage',alpha,ao),param('EdgeWeight',.73,x+300,y+250)]
+        fx=custom(m,'Preserve fades and sharpen brush silhouette',(source/'Coverage.ush').read_text(),args,x+720,y)
         fx.set_editor_property('output_type',ue.CustomMaterialOutputType.CMOT_FLOAT1)
         require(mat.connect_material_property(fx,'',props.MP_OPACITY),'opacity')
     require(painted or alpha,'No paintable output '+m.get_name())

@@ -1,5 +1,6 @@
 #include "ArcaneWeaving.h"
 #include "MageCharacter.h"
+#include "MageSpellVfx.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/StaticMesh.h"
@@ -33,6 +34,13 @@ void UArcaneWeaving::InitInk()
             if (auto *Aura = It.Value.Aura.LoadSynchronous())
                 WarmAuras.AddUnique(Aura);
     }
+    if (Rules.WarningMaterial)
+    {
+        AimDisc = NewObject<UStaticMeshComponent>(M);
+        AimDisc->SetVisibility(false);
+        Prepare(AimDisc);
+        AimMaterial = AimDisc->CreateDynamicMaterialInstance(0, Rules.WarningMaterial);
+    }
     Plate = NewObject<UStaticMeshComponent>(M);
     Plate->ComponentTags.Add(TEXT("InscriptionSeal"));
     Plate->SetVisibility(false);
@@ -54,6 +62,28 @@ void UArcaneWeaving::PaintInk()
     if (GetNetMode() == NM_DedicatedServer)
         return;
     auto *M = Mage();
+    if (AimMaterial)
+    {
+        const bool Own = M->IsLocallyControlled() && !Bot;
+        const bool Preview = Own && Phase == EWeavePhase::Ready;
+        const auto &Technique = Active();
+        const bool Ground = Technique.Targeting == ESpellAim::Ground;
+        const bool Self = Technique.Form == EWeaveForm::Self;
+        bool Show =
+            Technique.Radius > 0 && ((Preview && Ground) || (Phase == EWeavePhase::Casting && (Ground || Self)));
+        if (Show)
+        {
+            const FVector Center = Preview ? TargetPoint(Technique)
+                                   : Self  ? M->GetActorLocation() - FVector(0, 0, 85)
+                                           : Point;
+            AimDisc->SetWorldTransform(FTransform(FQuat::Identity, Center, FVector(Technique.Radius / 47.f)));
+            AimMaterial->SetVectorParameterValue(TEXT("Fire"), Own ? Rules.FriendlyMark : Rules.EnemyMark);
+            AimMaterial->SetScalarParameterValue(
+                TEXT("Progress"),
+                Preview ? 0.f : FMath::Clamp((Now() - Started) / FMath::Max(.01f, Until - Started), 0.f, 1.f));
+        }
+        AimDisc->SetVisibility(Show);
+    }
     bool Live = Choosing() || Capturing;
     if (!Live && Painted.Points.IsEmpty() && AuraMask == 0 && Flight <= Now() && Charge <= Now())
         return;
@@ -65,6 +95,13 @@ void UArcaneWeaving::PaintInk()
     else if (FadeStart < 0)
         FadeStart = Now();
     float Alpha = Live ? 1.f : 1 - FMath::Clamp((Now() - FadeStart) / FMath::Max(.01f, Rules.FadeSeconds), 0.f, 1.f);
+    const bool Windup = !Live && Phase == EWeavePhase::Casting;
+    const float Focus =
+        Windup
+            ? FMath::SmoothStep(0.f, FMath::Max(.01f, FMath::Min(Rules.FadeSeconds, Until - Started)), Now() - Started)
+            : 0.f;
+    if (Windup)
+        Alpha = 1 - Focus;
     auto &I = Painted;
     int Mask = Live ? I.Schools : Flight > Now() ? 3 : Charge > Now() ? 1 : 0;
     if (AuraMask != Mask)
@@ -80,12 +117,10 @@ void UArcaneWeaving::PaintInk()
     FLinearColor Mixed = FLinearColor::Black;
     if (Mask)
     {
-        bool Spawn = Now() - LastAura > 1.25f;
+        Auras.RemoveAll([](const auto &A) { return !IsValid(A.Get()) || !A->IsActive(); });
+        const bool Spawn = Auras.IsEmpty() && Now() - LastAura > .35f;
         if (Spawn)
-        {
             LastAura = Now();
-            Auras.RemoveAll([](const auto &A) { return !IsValid(A.Get()); });
-        }
         int Parts = 0;
         for (int Bit : {1, 2, 4, 8})
             if (Mask & Bit)
@@ -142,8 +177,13 @@ void UArcaneWeaving::PaintInk()
     const FVector X = FRotationMatrix(I.Facing).GetUnitAxis(EAxis::Y);
     const FVector Y = FRotationMatrix(I.Facing).GetUnitAxis(EAxis::Z);
     const double Span = Rules.PlaneSize;
-    const FVector O =
-        Base + I.Facing.Vector() * Rules.PlaneDistance + X * Rules.PlaneSide + FVector(0, 0, Rules.PlaneHeight);
+    FVector O = Base + I.Facing.Vector() * Rules.PlaneDistance + X * Rules.PlaneSide + FVector(0, 0, Rules.PlaneHeight);
+    if (Windup && Active().Look)
+    {
+        FVector Palm = O;
+        if (M->GetCastingHandOrigin(*Active().Look, I.Facing.Vector(), Palm))
+            O = FMath::Lerp(O, Palm, double(Focus));
+    }
     auto *Style = Rules.Styles.Find(SealMask);
     auto *MID = SealMIDs.FindRef(SealMask).Get();
     if (Style && MID && Rules.Engrave)
@@ -152,8 +192,8 @@ void UArcaneWeaving::PaintInk()
             (Time - SealStart) / FMath::Max(.01f, Pair ? Style->MergeSeconds : Rules.SealBloomSeconds), 0.f, 1.f);
         float Pulse = FMath::Square(1 - T);
         float Kick = FMath::Sin(T * PI) * Style->BloomKick;
-        double Size = Span * .01 * Rules.SealSize * (1 - .28 * Pulse + Kick + .10 * (1 - Alpha));
-        const FQuat Face = FQuat(I.Facing.Vector(), FMath::DegreesToRadians(Style->EntryDegrees * Pulse)) *
+        double Size = Span * .01 * (1 - .8 * Focus) * Rules.SealSize * (1 - .28 * Pulse + Kick + .10 * (1 - Alpha));
+        const FQuat Face = FQuat(I.Facing.Vector(), FMath::DegreesToRadians(Style->EntryDegrees * (Pulse - Focus))) *
                            FRotationMatrix::MakeFromXY(-X, -Y).ToQuat();
         Plate->SetWorldTransform(FTransform(Face, O, FVector(Size, Size, 1)));
         if (Plate->GetMaterial(0) != MID)
@@ -165,7 +205,8 @@ void UArcaneWeaving::PaintInk()
         MID->SetScalarParameterValue(TEXT("Etch"), Rules.EtchWeight);
         MID->SetScalarParameterValue(TEXT("Runes"), Rules.RuneCount / 36.f);
         MID->SetScalarParameterValue(TEXT("Motion"), Rules.RingSpeed / .32f);
-        MID->SetScalarParameterValue(TEXT("Brightness"), Rules.Glow * .185f);
+        MID->SetScalarParameterValue(TEXT("Brightness"),
+                                     Rules.Glow * .185f * (1 + FMath::Sin(PI * Focus) * Style->BloomKick * 7));
         Plate->SetVisibility(true);
     }
     else

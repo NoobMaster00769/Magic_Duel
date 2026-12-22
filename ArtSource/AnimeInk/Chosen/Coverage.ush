@@ -1,0 +1,3 @@
+float a=saturate(Coverage);
+float cut=.18*smoothstep(.10,.15,a)+.56*smoothstep(.33,.38,a)+.26*smoothstep(.68,.72,a);
+return lerp(a,cut,saturate(EdgeWeight));

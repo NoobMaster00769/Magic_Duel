@@ -33,6 +33,18 @@ UArcaneWeaving::UArcaneWeaving()
 {
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
     InkPlane = Plane.Object;
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Basalt(
+        TEXT("/Game/CobaltVFXStarter/Meshes/SM_CVX_Rock.SM_CVX_Rock"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Lava(
+        TEXT("/Game/VFX/Chosen/23_MeteorForge/MI_ForgeBasalt.MI_ForgeBasalt"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Warning(
+        TEXT("/Game/VFX/Chosen/23_MeteorForge/MI_ForgeWarning.MI_ForgeWarning"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> TailInk(
+        TEXT("/Game/VFX/Chosen/23_MeteorForge/MI_ForgeTail.MI_ForgeTail"));
+    Rules.MeteorTail = TailInk.Object;
+    Rules.MeteorMesh = Basalt.Object;
+    Rules.MeteorSurface = Lava.Object;
+    Rules.WarningMaterial = Warning.Object;
     PrimaryComponentTick.bCanEverTick = true;
     SetIsReplicatedByDefault(true);
 
@@ -262,6 +274,14 @@ void UArcaneWeaving::BeginPlay()
     if (Settings)
         Rules = Settings->InscriptionPreset ? Settings->InscriptionPreset->Rules : Settings->WeaveRules;
     const auto *Defaults = GetDefault<UArcaneWeaving>();
+    if (!Rules.MeteorTail)
+        Rules.MeteorTail = Defaults->Rules.MeteorTail;
+    if (!Rules.MeteorMesh)
+        Rules.MeteorMesh = Defaults->Rules.MeteorMesh;
+    if (!Rules.MeteorSurface)
+        Rules.MeteorSurface = Defaults->Rules.MeteorSurface;
+    if (!Rules.WarningMaterial)
+        Rules.WarningMaterial = Defaults->Rules.WarningMaterial;
     Artwork = Settings ? Settings->SpellArtwork : nullptr;
     if (GetNetMode() != NM_DedicatedServer)
     {
@@ -449,6 +469,7 @@ void UArcaneWeaving::SetMovement()
     }
     else if (InSpellFlight)
     {
+        M->RemoveRootMotionSource(TEXT("StormLift"));
         M->BrakingDecelerationFlying = PriorBrake;
         M->MaxFlySpeed = PriorSpeed;
         M->MaxAcceleration = PriorAccel;
@@ -466,6 +487,7 @@ void UArcaneWeaving::TickComponent(float Dt, ELevelTick Type, FActorComponentTic
         HandleInput(Dt);
     SetMovement();
     PaintInk();
+    UpdateStrokes(Phase == PhaseType::Countdown || Phase == PhaseType::Finished);
     if (!Mage()->HasAuthority())
         return;
     if (BoundSystem.Get() != ASC())
