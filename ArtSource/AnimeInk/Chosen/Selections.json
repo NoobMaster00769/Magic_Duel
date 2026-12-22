@@ -1,0 +1,388 @@
+[
+  {
+    "id": 1,
+    "name": "Arc Bolt",
+    "slot": "Flight",
+    "pick": "A",
+    "mask": 1,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Lightning/NS_CVX_Lightning_Chain_Lightning_Storm"
+    ]
+  },
+  {
+    "id": 2,
+    "name": "Chain Discharge",
+    "slot": "Conduction",
+    "pick": "B",
+    "mask": 1,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Lightning/NS_CVX_Lightning_Chain_Lightning_Storm"
+    ]
+  },
+  {
+    "id": 3,
+    "name": "Overcharge",
+    "slot": "Charge",
+    "pick": "A",
+    "mask": 1,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Lightning"
+    ]
+  },
+  {
+    "id": 4,
+    "name": "Flash Propulsion",
+    "slot": "Departure",
+    "pick": "A",
+    "mask": 1,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Lightning"
+    ]
+  },
+  {
+    "id": 5,
+    "name": "Repulse",
+    "slot": "Push wave",
+    "pick": "B",
+    "mask": 2,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Air"
+    ]
+  },
+  {
+    "id": 6,
+    "name": "Grasp",
+    "slot": "Pull",
+    "pick": "A",
+    "mask": 2,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Void/NS_CVX_Void_Black_Hole_Void"
+    ]
+  },
+  {
+    "id": 7,
+    "name": "Ascension",
+    "slot": "Lift",
+    "pick": "A",
+    "mask": 2,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Air"
+    ]
+  },
+  {
+    "id": 8,
+    "name": "Impact Drive",
+    "slot": "Contact",
+    "pick": "A",
+    "mask": 2,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Earth/NS_CVX_Earth_Boulder_Impact_Amethyst"
+    ]
+  },
+  {
+    "id": 9,
+    "name": "Fireball",
+    "slot": "Flight",
+    "pick": "A",
+    "mask": 4,
+    "sources": [
+      "/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Projectile1"
+    ]
+  },
+  {
+    "id": 10,
+    "name": "Eruption",
+    "slot": "Detonation",
+    "pick": "A",
+    "mask": 4,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Fire/NS_CVX_Fire_Meteor_Impact_Classic"
+    ]
+  },
+  {
+    "id": 11,
+    "name": "Flame Surge",
+    "slot": "Body flare",
+    "pick": "B",
+    "mask": 4,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Fire"
+    ]
+  },
+  {
+    "id": 12,
+    "name": "Inferno Field",
+    "slot": "Zone",
+    "pick": "A",
+    "mask": 4,
+    "sources": [
+      "/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Aura"
+    ]
+  },
+  {
+    "id": 13,
+    "name": "Ice Lance",
+    "slot": "Flight",
+    "pick": "A",
+    "mask": 8,
+    "sources": [
+      "/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Projectile2"
+    ]
+  },
+  {
+    "id": 14,
+    "name": "Frost Nova",
+    "slot": "Nova",
+    "pick": "B",
+    "mask": 8,
+    "sources": [
+      "/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Area1"
+    ]
+  },
+  {
+    "id": 15,
+    "name": "Encroach",
+    "slot": "Field",
+    "pick": "A",
+    "mask": 8,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Mana"
+    ]
+  },
+  {
+    "id": 16,
+    "name": "Shatter",
+    "slot": "Break",
+    "pick": "B",
+    "mask": 8,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Arcane/NS_CVX_Arcane_Twinkle_Hit_Ethereal"
+    ]
+  },
+  {
+    "id": 17,
+    "name": "Stormflight",
+    "slot": "Flight aura",
+    "pick": "A",
+    "mask": 3,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Lightning"
+    ]
+  },
+  {
+    "id": 18,
+    "name": "Thunder Dive",
+    "slot": "Landing",
+    "pick": "A",
+    "mask": 3,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Lightning/NS_CVX_Lightning_Lightning_Strike_Storm"
+    ]
+  },
+  {
+    "id": 19,
+    "name": "Plasma Lance",
+    "slot": "Projectile",
+    "pick": "A",
+    "mask": 5,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Fire/NS_CVX_Fire_Fireball_Azure"
+    ]
+  },
+  {
+    "id": 20,
+    "name": "Supernova",
+    "slot": "Blast",
+    "pick": "A",
+    "mask": 5,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Fire/NS_CVX_Fire_Meteor_Impact_Hellfire"
+    ]
+  },
+  {
+    "id": 21,
+    "name": "Cryo Discharge",
+    "slot": "Contact",
+    "pick": "A",
+    "mask": 9,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Fire/NS_CVX_Fire_Fiery_Impact_Azure"
+    ]
+  },
+  {
+    "id": 22,
+    "name": "Frozen Circuit",
+    "slot": "Field",
+    "pick": "A",
+    "mask": 9,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Mana"
+    ]
+  },
+  {
+    "id": 23,
+    "name": "Meteor Forge",
+    "slot": "Descent",
+    "pick": "B",
+    "mask": 6,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Fire/NS_CVX_Fire_Meteor_Hellfire"
+    ]
+  },
+  {
+    "id": 24,
+    "name": "Comet Rush",
+    "slot": "Rush flare",
+    "pick": "A",
+    "mask": 6,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Fire"
+    ]
+  },
+  {
+    "id": 25,
+    "name": "Orbit Arsenal",
+    "slot": "Launch",
+    "pick": "A",
+    "mask": 10,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Arcane/NS_CVX_Arcane_Arcane_Missiles_Ethereal"
+    ]
+  },
+  {
+    "id": 26,
+    "name": "Glacial Prison",
+    "slot": "Formation",
+    "pick": "B",
+    "mask": 10,
+    "sources": [
+      "/Game/Free_Magic/VFX_Niagara/NS_Free_Magic_Area2"
+    ]
+  },
+  {
+    "id": 27,
+    "name": "Thermal Shock",
+    "slot": "Heat break",
+    "pick": "B",
+    "mask": 12,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Fire/NS_CVX_Fire_Fiery_Impact_Azure"
+    ]
+  },
+  {
+    "id": 28,
+    "name": "Steam Veil",
+    "slot": "Veil onset",
+    "pick": "A",
+    "mask": 12,
+    "sources": [
+      "/Game/CobaltVFXStarter/Niagara/Water/NS_CVX_Water_Tsunami_Moonlit"
+    ]
+  },
+  {
+    "id": 29,
+    "name": "Tempest aura",
+    "slot": "One system",
+    "pick": "A",
+    "mask": 1,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Lightning"
+    ]
+  },
+  {
+    "id": 30,
+    "name": "Vector aura",
+    "slot": "One system",
+    "pick": "A",
+    "mask": 2,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Air"
+    ]
+  },
+  {
+    "id": 31,
+    "name": "Pyre aura",
+    "slot": "One system",
+    "pick": "B",
+    "mask": 4,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Fire"
+    ]
+  },
+  {
+    "id": 32,
+    "name": "Frost aura",
+    "slot": "One system",
+    "pick": "B",
+    "mask": 8,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Mana"
+    ]
+  },
+  {
+    "id": 33,
+    "name": "Tempest + Vector aura",
+    "slot": "Two systems captured together",
+    "pick": "A",
+    "mask": 3,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Lightning",
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Air"
+    ]
+  },
+  {
+    "id": 34,
+    "name": "Tempest + Pyre aura",
+    "slot": "Two systems captured together",
+    "pick": "B",
+    "mask": 5,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Lightning",
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Buff_Fire"
+    ]
+  },
+  {
+    "id": 35,
+    "name": "Tempest + Frost aura",
+    "slot": "Two systems captured together",
+    "pick": "A",
+    "mask": 9,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Lightning",
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Mana"
+    ]
+  },
+  {
+    "id": 36,
+    "name": "Vector + Pyre aura",
+    "slot": "Two systems captured together",
+    "pick": "A",
+    "mask": 6,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Air",
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Fire"
+    ]
+  },
+  {
+    "id": 37,
+    "name": "Vector + Frost aura",
+    "slot": "Two systems captured together",
+    "pick": "A",
+    "mask": 10,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Air",
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Mana"
+    ]
+  },
+  {
+    "id": 38,
+    "name": "Pyre + Frost aura",
+    "slot": "Two systems captured together",
+    "pick": "A",
+    "mask": 12,
+    "sources": [
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Fire",
+      "/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_Mana"
+    ]
+  }
+]

@@ -1,0 +1,488 @@
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+#include "../ArcaneWeaving.h"
+#include "../MageCharacter.h"
+#include "../MageCombatAttributes.h"
+#include "../MageCombatEffect.h"
+#include "../MageSandbox.h"
+#include "AbilitySystemComponent.h"
+#include "Editor.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "../InkRendererTools.h"
+#include "../MageSpellVfx.h"
+#include "NiagaraSystem.h"
+#include "Materials/MaterialInterface.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "InputKeyEventArgs.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "Misc/AutomationTest.h"
+#include "PlayInEditorDataTypes.h"
+#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/AutomationEditorCommon.h"
+#include "UnrealClient.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaveTest, "MagicDuel.Inscription.Duel",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FWeaveTest::RunTest(const FString &Parameters)
+{
+    auto *Settings = DuplicateObject(GetDefault<ULevelEditorPlaySettings>(), GetTransientPackage());
+    Settings->SetPlayNetMode(PIE_Standalone);
+    Settings->SetPlayNumberOfClients(1);
+    Settings->SetRunUnderOneProcess(true);
+    FRequestPlaySessionParams Request;
+    Request.EditorPlaySettings = Settings;
+    Request.GlobalMapOverride = TEXT("/Game/Tests/L_MageSandbox");
+    Request.bAllowOnlineSubsystem = false;
+    GEditor->RequestPlaySession(Request);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Step = -34, AirStart = FVector::ZeroVector, Sample = 1,
+                                                          Wait = 0.f,
+                                                          Deadline = FPlatformTime::Seconds() + 180]() mutable {
+        using C = EWeaveCommand;
+        using P = EWeavePhase;
+        if (FPlatformTime::Seconds() > Deadline)
+        {
+            AddError(TEXT("PIE timeout"));
+            return true;
+        }
+        UWorld *World = GEditor->PlayWorld;
+        auto *PC = World ? World->GetFirstPlayerController() : nullptr;
+        auto *M = PC ? Cast<AMageCharacter>(PC->GetPawn()) : nullptr;
+        if (!M || !M->GetAbilitySystemComponent() || World->GetTimeSeconds() < 1)
+            return false;
+        auto *W = M->Weaving.Get();
+        if (W->Now() < Wait || FScreenshotRequest::IsScreenshotRequested())
+            return false;
+        auto Input = [PC](FKey Key, EInputEvent Event) {
+            PC->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0), Key, Event,
+                                            FPlatformTime::Cycles64()));
+        };
+        auto Draw = [W](int N) {
+            const auto &T = W->Rules.Techniques[N];
+            int Bit = T.Schools & -T.Schools;
+            W->BeginInk(W->Ink.Serial + 1);
+            W->FinishInk(W->Ink.Serial, Inscription::Example(Bit, T.Schools ^ Bit, T.Finish));
+        };
+        if (Step == -34)
+        {
+            if (!TestNotNull(TEXT("Art collection assigned"), W->Artwork.Get()))
+                return true;
+            TestEqual(TEXT("All auras"), W->Artwork->Auras.Num(), 10);
+            TestEqual(TEXT("All spells"), W->Artwork->Spells.Num(), 28);
+            TSet<UNiagaraSystem *> Seen;
+            auto Check = [&](UNiagaraSystem *Sys) {
+                if (!TestNotNull(TEXT("Selected effect"), Sys) || Seen.Contains(Sys))
+                    return;
+                Seen.Add(Sys);
+                auto Mats = UInkRendererTools::InkSlots(Sys, {});
+                TestTrue(*Sys->GetName(), Mats.Num() > 0);
+                for (auto *Mat : Mats)
+                    TestTrue(*Mat->GetName(), Mat->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")));
+            };
+            for (auto &T : W->Rules.Techniques)
+            {
+                const auto *A = W->Art(T.Id);
+                if (!TestNotNull(*T.Label, A))
+                    continue;
+                Check(T.Travel ? T.Travel.Get() : T.Burst.Get());
+                Check(A->Charge);
+                if (T.Look)
+                {
+                    Check(T.Look->Cast.System);
+                    for (auto *Extra : {T.Look->Release.System.Get(), T.Look->Impact.System.Get(),
+                                        T.Look->Field.System.Get(), T.Look->Flight.System.Get()})
+                        if (Extra && Extra->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")))
+                            Check(Extra);
+                }
+                TestTrue(TEXT("No selected sound"), !T.Sound);
+            }
+            for (const auto &Pair : W->Artwork->Auras)
+            {
+                Check(Pair.Value.First);
+                if (Pair.Key & (Pair.Key - 1))
+                    Check(Pair.Value.Second);
+            }
+            AddInfo(FString::Printf(TEXT("Verified %d live styled systems"), Seen.Num()));
+        }
+        if (Step == 101)
+        {
+            TestTrue(TEXT("Stormflight climbs"), M->GetActorLocation().Z > AirStart.Z + 12);
+            TestTrue(TEXT("Stormflight strafes during weaving"), FVector::Dist2D(M->GetActorLocation(), AirStart) > 12);
+            Input(EKeys::D, IE_Released);
+            Input(W->Rules.JumpKey, IE_Released);
+            Input(W->Rules.DescendKey, IE_Pressed);
+            Step++;
+            Wait = W->Now() + .55f;
+            return false;
+        }
+        if (Step == 102)
+        {
+            TestTrue(TEXT("Stormflight descends"), M->GetVelocity().Z < 0);
+            Input(W->Rules.DescendKey, IE_Released);
+            W->Flight = 0;
+            W->SetMovement();
+            TestFalse(TEXT("Expired flight restores movement"), M->GetCharacterMovement()->IsFlying());
+            Step = 34;
+            return false;
+        }
+        if (Step < -13)
+        {
+            const int N = Step < -32 ? 4 : Step < -30 ? 0 : 16 + ((Step + 30) / 2) * 2;
+            if (Step % 2 == 0)
+            {
+                W->Enter(P::Neutral);
+                Draw(N);
+                Wait = W->Now() + 1.5f;
+                Step++;
+                return false;
+            }
+            if (W->Phase == P::Constructing)
+                return false;
+            TestTrue(TEXT("Ready prompt allowed"), W->CanFire());
+            int Count = 0;
+            for (auto *C : M->GetComponentsByTag(UStaticMeshComponent::StaticClass(), TEXT("InscriptionSeal")))
+                if (CastChecked<UStaticMeshComponent>(C)->IsVisible())
+                    Count++;
+            TestEqual(TEXT("One visible seal"), Count, 1);
+            FScreenshotRequest::RequestScreenshot(
+                FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / FString::Printf(TEXT("Fusion%d.png"), N)),
+                false, false);
+            Step = Step == -19 ? -13 : Step + 1;
+            return false;
+        }
+        if (Step == -13)
+        {
+            W->Enter(P::Neutral);
+            W->Ink = {};
+            // Isolate game-thread brush work from the cost of editor frames and GPU scheduling.
+            W->Enter(P::Drawing, 6.f);
+            W->Ink.Facing = M->GetControlRotation();
+            for (int Pass = 0; Pass <= 5; Pass++)
+            {
+                W->Ink.Points.Reset();
+                const double Start = FPlatformTime::Seconds();
+                for (int k = 0; k < 120; k++)
+                {
+                    W->Ink.Points.Add({k, FMath::RoundToInt(42 * FMath::Sin(k * .044f))});
+                    W->PaintInk();
+                }
+                AddInfo(FString::Printf(TEXT("Quill 120 samples pass %d %.3f ms"), Pass,
+                                        (FPlatformTime::Seconds() - Start) * 1000.));
+            }
+            // A long straight motion must keep advancing beyond DrawSpan without moving old marks.
+            W->Ink.Points = {{0, 0}, {180, 0}};
+            W->PaintInk();
+            auto *Pen = M->FindComponentByClass<UInstancedStaticMeshComponent>();
+            if (TestNotNull(TEXT("Instanced quill"), Pen))
+            {
+                FTransform A, B, C;
+                Pen->GetInstanceTransform(0, A);
+                W->Ink.Points.Add({240, 0});
+                W->PaintInk();
+                Pen->GetInstanceTransform(0, B);
+                Pen->GetInstanceTransform(1, C);
+                TestTrue(TEXT("Old marks stay fixed"), A.Equals(B));
+                TestTrue(TEXT("Tip advances past old limit"), C.GetLocation().X > W->Rules.PlaneSize * .78);
+            }
+            TestFalse(TEXT("No ready prompt during drawing"), W->CanFire());
+            W->Enter(P::Neutral);
+            for (const auto &T : W->Rules.Techniques)
+            {
+                for (int Bit : {1, 2, 4, 8})
+                    if (Bit & T.Schools)
+                    {
+                        auto Lift = [W](const TArray<FIntPoint> &Path) {
+                            W->BeginInk(W->Ink.Serial + 1);
+                            W->FinishInk(W->Ink.Serial, Path);
+                        };
+                        Lift(Inscription::Example(Bit, 0, EFinish::None));
+                        TestTrue(TEXT("First seal"), W->Ink.Sustained && W->Ink.Schools == Bit);
+                        if (T.Schools != Bit)
+                            Lift(Inscription::Example(T.Schools ^ Bit, 0, EFinish::None));
+                        TestTrue(TEXT("Held mask"), W->Ink.Sustained && W->Ink.Schools == T.Schools);
+                        Lift(Inscription::Example(0, 0, T.Finish));
+                        TestTrue(*T.Label, W->Choosing() && W->Current == T.Id && !W->Ink.Sustained);
+                        W->Enter(P::Neutral);
+                    }
+            }
+            W->BeginInk(W->Ink.Serial + 1);
+            W->FinishInk(W->Ink.Serial, Inscription::Example(8, 0, EFinish::None));
+            Wait = W->Now() + .55f;
+            Step++;
+            return false;
+        }
+        if (Step == -12)
+        {
+            FScreenshotRequest::RequestScreenshot(
+                FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("FrostSeal.png")), false, false);
+            Step++;
+            return false;
+        }
+        if (Step == -11)
+        {
+            TestTrue(TEXT("Still held"), W->Ink.Sustained);
+            Input(EKeys::RightMouseButton, IE_Pressed);
+            Step++;
+            return false;
+        }
+        if (Step == -10)
+        {
+            if (W->Ink.Sustained)
+                return false;
+            PC->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0), EKeys::MouseX, 42.f,
+                                            .016f, 1, FPlatformTime::Cycles64()));
+            Input(EKeys::RightMouseButton, IE_Released);
+            Step = 100;
+            Wait = W->Now() + .3f;
+            return false;
+        }
+        if (Step == 100)
+        {
+            TestTrue(TEXT("Mouse resume Frost Nova"), W->Current == ETechnique::FrostNova && W->Phase == P::Ready);
+            W->Command(C::Cancel);
+            Wait = W->Now() + .4f;
+            Step = -9;
+            return false;
+        }
+        if (Step == -9)
+        {
+            Input(EKeys::RightMouseButton, IE_Pressed);
+            Step++;
+            return false;
+        }
+        if (Step == -8)
+        {
+            auto Path = Inscription::Example(4, 0, EFinish::Up);
+            if (Sample < Path.Num())
+            {
+                FIntPoint Delta = Path[Sample] - Path[Sample - 1];
+                ++Sample;
+                auto Axis = [PC](FKey Key, float Amount) {
+                    PC->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0), Key, Amount,
+                                                    .016f, 1, FPlatformTime::Cycles64()));
+                };
+                Axis(EKeys::MouseX, Delta.X);
+                Axis(EKeys::MouseY, Delta.Y);
+                // Latent commands may run twice per game frame. Preserve separate device samples.
+                Wait = W->Now() + .02f;
+                return false;
+            }
+            Input(EKeys::RightMouseButton, IE_Released);
+            Wait = W->Now() + .6f;
+            Step++;
+            return false;
+        }
+        if (Step == -7)
+        {
+            if (W->Current != ETechnique::Fireball || W->Phase != P::Ready)
+                for (auto P : W->Ink.Points)
+                    AddInfo(P.ToString());
+            TestTrue(TEXT("Mouse drawn Fireball"), W->Current == ETechnique::Fireball && W->Phase == P::Ready);
+            W->Command(C::Cancel);
+            Wait = W->Now() + .5f;
+            Step++;
+            return false;
+        }
+        if (Step == -6)
+        {
+            Input(EKeys::RightMouseButton, IE_Pressed);
+            Wait = W->Now() + .12f;
+            Step++;
+            return false;
+        }
+        if (Step == -5)
+        {
+            TestTrue(TEXT("RMB drawing"), W->Phase == P::Drawing);
+            Input(EKeys::RightMouseButton, IE_Released);
+            Wait = W->Now() + .45f;
+            Step++;
+            return false;
+        }
+        if (Step == -4)
+        {
+            TestTrue(TEXT("Empty cancelled"), W->Phase == P::Neutral);
+            auto Lift = [W](const TArray<FIntPoint> &Path) {
+                W->BeginInk(W->Ink.Serial + 1);
+                W->FinishInk(W->Ink.Serial, Path);
+            };
+            Lift(Inscription::Example(1, 0, EFinish::None));
+            const float OriginalExpiry = W->Until;
+            Lift({{0, 0}, {3, 1}, {1, 0}});
+            TestTrue(TEXT("Bad continuation keeps seal without resetting time"),
+                     W->Ink.Sustained && W->Until == OriginalExpiry);
+            Lift(Inscription::Example(2, 0, EFinish::None));
+            Lift({{0, 0}, {-9, 8}, {-17, 10}, {-30, 6}, {-51, 0}, {-69, -4}});
+            TestTrue(TEXT("Curved flick selects Stormflight"),
+                     W->Current == ETechnique::Stormflight && !W->Ink.Sustained);
+            Wait = W->Now() + .23f;
+            Step++;
+            return false;
+        }
+        if (Step == -3)
+        {
+            FScreenshotRequest::RequestScreenshot(
+                FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Inscription.png")), false, false);
+            Step++;
+            return false;
+        }
+        if (Step == -2)
+        {
+            if (W->Phase == P::Constructing)
+                return false;
+            TestTrue(TEXT("Fusion recognized"), W->Current == ETechnique::Stormflight && W->Phase == P::Ready);
+            W->Command(C::Dodge);
+            TestTrue(TEXT("Dodge cancels free"), W->Phase == P::Dodging && W->Mana() == 100 && W->Ends[16] == 0);
+            W->Command(C::Bot);
+            if (!TestNotNull(TEXT("Bot"), W->Other()))
+                return true;
+            W->Other()->NextThink = W->Now() + 200;
+            W->Other()->Bot = false;
+            W->Other()->Enter(P::Neutral);
+            W->Enter(P::Neutral);
+            Draw(16);
+            MageCombat::ApplyDelta(*W->Other()->ASC(), *W->ASC(), UMageHealthDelta::StaticClass(), -3);
+            TestTrue(TEXT("Damage cancels construction"), W->Phase == P::Stagger);
+            W->ResetRound(true);
+            W->Enter(P::Neutral);
+            Draw(16);
+            W->Until = W->Now();
+            Step++;
+            return false;
+        }
+        if (Step == -1)
+        {
+            TestTrue(TEXT("Ready"), W->Phase == P::Ready);
+            TestTrue(TEXT("Prepare is free"), W->Mana() == 100);
+            Step++;
+            return false;
+        }
+        int I = Step / 2;
+        if (Step == 56)
+        {
+            W->ResetRound(true);
+            W->Other()->ResetRound(true);
+            W->Enter(P::Neutral);
+            W->Other()->Enter(P::Neutral);
+            W->Locked = true;
+            Draw(0);
+            Wait = W->Now() + .45f;
+            Step++;
+            return false;
+        }
+        if (Step == 57)
+        {
+            if (W->Phase != P::Ready)
+                return false;
+            W->Command(C::Confirm);
+            Wait = W->Now() + 1.3f;
+            Step++;
+            return false;
+        }
+        if (Step == 58)
+        {
+            TestTrue(TEXT("Live lock-on Arc Bolt actually damaged the rival"), W->Other()->Health() < 1000);
+            W->Other()->Enter(P::Neutral);
+            W->Other()->Command(C::Dodge);
+            float HP = W->Other()->Health();
+            W->Strike(W->Def(ETechnique::IceLance), W->Rival->GetActorLocation(), 1, true);
+            TestEqual(TEXT("Evasion prevents damage"), W->Other()->Health(), HP);
+            W->Other()->ResetRound(true);
+            W->Other()->Enter(P::Neutral);
+            W->Strike(W->Def(ETechnique::IceLance), W->Rival->GetActorLocation(), 1, true);
+            TestTrue(TEXT("Ice Lance chills"), W->Other()->Chill > W->Now());
+            W->Strike(W->Def(ETechnique::ThermalShock), W->Rival->GetActorLocation(), 1, true);
+            TestTrue(TEXT("Thermal conversion consumes chill"), W->Other()->Chill == 0 && W->Other()->Health() == 720);
+            W->ResetRound(true);
+            W->Other()->ResetRound(true);
+            W->Enter(P::Neutral);
+            W->Other()->Enter(P::Neutral);
+            W->Other()->Bot = true;
+            W->Other()->NextThink = 0;
+            Wait = W->Now() + 2.3f;
+            Step++;
+            return false;
+        }
+        if (Step == 59)
+        {
+            // Mana can regenerate to full after an inexpensive cast between latent frames.
+            TestTrue(TEXT("Bot committed a release and started cooldown"),
+                     W->Other()->LastSpend >= Wait - 2.31f &&
+                         W->Other()->Ends.ContainsByPredicate([](float End) { return End > 0.f; }));
+
+            W->ResetRound(true);
+            W->Other()->ResetRound(true);
+            for (int Round = 1; Round <= 2; Round++)
+            {
+                W->Enter(P::Neutral);
+                W->Other()->Enter(P::Neutral);
+                MageCombat::ApplyDelta(*W->ASC(), *W->Other()->ASC(), UMageHealthDelta::StaticClass(), -1000);
+                W->UpdateRound();
+                TestEqual(TEXT("Round win"), W->Wins, Round);
+            }
+            TestTrue(TEXT("Best of three"), W->Phase == P::Finished);
+            W->Command(C::Rematch);
+            TestTrue(TEXT("Rematch"), W->Wins == 0 && W->Other()->Health() == 1000);
+            return true;
+        }
+        if (Step % 2 == 0)
+        {
+            W->ResetRound(false);
+            W->Other()->ResetRound(false);
+            W->Enter(P::Neutral);
+            W->Other()->Enter(P::Neutral);
+            if (I == 20)
+                W->Locked = true;
+            Draw(I);
+            TestTrue(TEXT("Valid pattern"), int(W->Current) == I && W->Choosing());
+            W->Enter(P::Ready, 1);
+            W->Command(C::Confirm);
+            W->Command(C::Confirm);
+            TestTrue(TEXT("Startup"), W->Phase == P::Casting);
+            W->Command(C::Dodge);
+            TestTrue(TEXT("Committed"), W->Phase == P::Casting);
+            W->Until = W->Now();
+            const bool Delayed = I == 7 || I == 17 || I == 19 || I == 20 || I == 26;
+            Wait = W->Now() + (Delayed ? .99f : .1f);
+        }
+        else
+        {
+            auto &T = W->Rules.Techniques[I];
+            TestTrue(*T.Label, W->Ends[I] > 0 && W->Mana() < 100);
+            AddInfo(FString::Printf(TEXT("Released %s mana %.1f CD %.2f"), *T.Label, W->Mana(), W->Ends[I] - W->Now()));
+            W->Enter(P::Neutral);
+            Draw(I);
+            TestTrue(TEXT("Cooldown shared"), !W->Choosing());
+            if (I == 6 || I == 16)
+            {
+                TestTrue(TEXT("Full flight enabled"), M->GetCharacterMovement()->IsFlying());
+                if (I == 16)
+                {
+                    W->Enter(P::Drawing, 3);
+                    AirStart = M->GetActorLocation();
+                    Input(W->Rules.JumpKey, IE_Pressed);
+                    Input(EKeys::D, IE_Pressed);
+                    Wait = W->Now() + .26f;
+                    Step = 101;
+                    return false;
+                }
+            }
+            if (I == 24)
+            {
+                W->Enter(P::Neutral);
+                W->Command(C::Shard);
+                TestEqual(TEXT("One shard spent"), W->Shards, 2);
+            }
+            if (I == 25)
+            {
+
+                FScreenshotRequest::RequestScreenshot(
+                    FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("InscribedPrison.png")), false,
+                    false);
+            }
+        }
+        Step++;
+        return false;
+    }));
+    ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+    return true;
+}
+#endif

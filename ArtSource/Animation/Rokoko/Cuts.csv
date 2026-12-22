@@ -1,0 +1,17 @@
+Spell,Take,Start,Contact,Follow,Settle,Hand,OffsetCm,ReleaseFraction,ChargeScale
+ArcBolt,Fireballs,359,367,370,381,R,7,0.40,0.66
+StaticField,MagicExplosion,174,191,197,207,B,6,0.42,0.64
+Thunderline,WandSpells,603,624,629,638,R,10,0.42,0.80
+TempestArray,MagicShields,327,352,361,375,B,4,0.42,1.08
+SingularitySeed,GiantEnergyBlast,205,226,234,248,B,7,0.48,0.75
+RepulseWave,ForceLevitationProjectiles,557,568,574,588,B,8,0.39,0.72
+Orbit,DrStrangeMagic,124,146,151,165,B,5,0.44,0.75
+EventHorizon,GiantEnergyBlast,261,302,316,350,B,6,0.51,1.12
+ShardVolley,WandSpells,301,312,320,332,R,9,0.38,0.72
+RefractionWall,MagicShields,48,61,65,78,L,6,0.45,0.8
+Lattice,DrStrangeMagic,287,309,315,329,B,5,0.43,0.71
+CathedralOfLight,MagicShields,445,477,489,500,B,4,0.46,1.03
+PulseRing,MagicExplosion,93,111,120,133,B,6,0.45,0.66
+Refrain,Fireballs,406,430,436,446,L,7,0.43,0.78
+Disrupt,MagicSnaps,418,433,438,450,R,5,0.36,0.55
+Crescendo,DrStrangeMagic,466,502,516,536,B,6,0.51,0.95

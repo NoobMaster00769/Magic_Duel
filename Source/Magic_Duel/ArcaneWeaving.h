@@ -1,0 +1,482 @@
+#pragma once
+#include "Abilities/GameplayAbility.h"
+#include "Components/ActorComponent.h"
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "ArcaneWeaving.generated.h"
+
+struct FOnAttributeChangeData;
+class AMageCharacter;
+class UMageSpellVfx;
+class UNiagaraSystem;
+class USoundBase;
+
+UENUM(BlueprintType)
+enum class ETechnique : uint8
+{
+    ArcBolt,
+    ChainDischarge,
+    Overcharge,
+    FlashPropulsion,
+    Repulse,
+    Grasp,
+    Ascension,
+    ImpactDrive,
+    Fireball,
+    Eruption,
+    FlameSurge,
+    InfernoField,
+    IceLance,
+    FrostNova,
+    Encroach,
+    Shatter,
+    Stormflight,
+    ThunderDive,
+    PlasmaLance,
+    Supernova,
+    CryoDischarge,
+    FrozenCircuit,
+    MeteorForge,
+    CometRush,
+    OrbitArsenal,
+    GlacialPrison,
+    ThermalShock,
+    SteamVeil,
+    Count UMETA(Hidden)
+};
+UENUM(BlueprintType)
+enum class EWeavePhase : uint8
+{
+    Neutral,
+    Drawing,
+    Constructing,
+    Ready,
+    Casting,
+    Recovery,
+    Dodging,
+    Stagger,
+    Countdown,
+    Finished
+};
+UENUM(BlueprintType)
+enum class EWeaveForm : uint8
+{
+    Shot,
+    Ray,
+    Self,
+    Wave,
+    Dash,
+    Ground
+};
+UENUM()
+enum class EWeaveCommand : uint8
+{
+    Cancel,
+    Confirm,
+    Dodge,
+    Lock,
+    Manual,
+    Jump,
+    Shard,
+    Bot,
+    Rematch
+};
+
+UENUM(BlueprintType)
+enum class EFinish : uint8
+{
+    Up,
+    Right,
+    Down,
+    Left,
+    None
+};
+UENUM(BlueprintType)
+enum class ESpellAim : uint8
+{
+    Assisted,
+    Direction,
+    Ground,
+    Self,
+    Movement
+};
+USTRUCT(BlueprintType)
+struct FInscriptionStyle
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere) FLinearColor Ink = FLinearColor::White;
+    UPROPERTY(EditAnywhere) TSoftObjectPtr<UNiagaraSystem> Aura;
+    UPROPERTY(EditAnywhere) TSoftObjectPtr<class UMaterialInterface> SealMaterial;
+    UPROPERTY(EditAnywhere, meta = (ClampMin = ".05")) float MergeSeconds = .53f;
+    UPROPERTY(EditAnywhere) float EntryDegrees = 32;
+    UPROPERTY(EditAnywhere) float BloomKick = .12f;
+    UPROPERTY(EditAnywhere) float Scale = .29f;
+};
+USTRUCT()
+struct FInscriptionTrace
+{
+    GENERATED_BODY()
+    UPROPERTY() TArray<FIntPoint> Points;
+    UPROPERTY() FRotator Facing = FRotator::ZeroRotator;
+    UPROPERTY() bool Sustained = false;
+    UPROPERTY() int32 Serial = 0;
+    UPROPERTY() int32 Schools = 0;
+    UPROPERTY() int32 Split = 0;
+    UPROPERTY() int32 Tail = 0;
+    UPROPERTY() int32 First = 0;
+    UPROPERTY() EFinish Finish = EFinish::None;
+};
+USTRUCT(BlueprintType)
+struct FTechnique
+{
+    GENERATED_BODY()
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly) ETechnique Id = ETechnique::ArcBolt;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString Label;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly) int32 Schools = 1;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly) EWeaveForm Form = EWeaveForm::Shot;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Cost = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Cooldown = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Construction = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Startup = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Recovery = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Damage = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Radius = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float SpeedOrRange = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Duration = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float Force = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "0")) float HitRadius = 25;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) EFinish Finish = EFinish::Up;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) ESpellAim Targeting = ESpellAim::Assisted;
+    UPROPERTY(EditAnywhere) float MaxRange = 5500;
+    UPROPERTY(EditAnywhere) float BonusDamage = 0;
+    UPROPERTY(EditAnywhere) float DamageLimit = 0;
+    UPROPERTY(EditAnywhere) float InitialDamage = 0;
+    UPROPERTY(EditAnywhere) float PulsePeriod = 1;
+    UPROPERTY(EditAnywhere) float ChillSeconds = 0;
+    UPROPERTY(EditAnywhere) bool Amplifiable = false;
+    UPROPERTY(EditAnywhere) bool Deflectable = false;
+    UPROPERTY(EditAnywhere) bool ConvertsChill = false;
+    UPROPERTY(EditAnywhere) TObjectPtr<class UAnimSequenceBase> CastAnimation;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName AnimationTag;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TObjectPtr<UMageSpellVfx> Look;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TObjectPtr<UNiagaraSystem> Travel;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TObjectPtr<UNiagaraSystem> Burst;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TObjectPtr<USoundBase> Sound;
+};
+
+USTRUCT(BlueprintType)
+struct FInkCue
+{
+    GENERATED_BODY()
+    UPROPERTY(VisibleAnywhere) ETechnique Spell = ETechnique::ArcBolt;
+    UPROPERTY(EditAnywhere) TObjectPtr<UMageSpellVfx> Look;
+    UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Charge;
+    UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Travel;
+    UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Burst;
+    UPROPERTY(EditAnywhere, meta = (ClampMin = ".01")) float TravelScale = 1;
+    UPROPERTY(EditAnywhere, meta = (ClampMin = ".01")) float BurstScale = 1;
+    UPROPERTY(EditAnywhere) FVector BurstOffset = FVector::ZeroVector;
+};
+USTRUCT(BlueprintType)
+struct FInkAura
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> First;
+    UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Second;
+    UPROPERTY(EditAnywhere, meta = (ClampMin = ".01")) float Scale = .29f;
+};
+UCLASS(BlueprintType)
+class UInkCollection : public UDataAsset
+{
+    GENERATED_BODY()
+  public:
+    UInkCollection();
+    UPROPERTY(EditAnywhere, meta = (TitleProperty = "Spell")) TArray<FInkCue> Spells;
+    UPROPERTY(EditAnywhere) TMap<int32, FInkAura> Auras;
+};
+USTRUCT(BlueprintType)
+struct FWeaveRules
+{
+    GENERATED_BODY()
+    FWeaveRules();
+    UPROPERTY(EditAnywhere, Category = "Inscription") float DrawTimeout = 6;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float Closure = .32f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float MinExtent = 18;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float FinishFraction = .18f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float FitTolerance = .105f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float MinStraightness = .68f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") bool InvertY = false;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float CancelRecovery = .14f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float PlaneDistance = 112;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float PlaneSide = 112;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float PlaneHeight = 48;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float PlaneSize = 126;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float Thickness = 2.4f;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = ".5", ClampMax = "15"))
+    float SustainSeconds = 5;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = "0.65", ClampMax = ".9"))
+    float TriangleFit = .716f;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = "0", ClampMax = ".08"))
+    float DiamondBias = .022f;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = "0", ClampMax = "96")) int32 RuneCount = 36;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float RingSpeed = .32f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float EtchWeight = 1.f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float SealBloomSeconds = .28f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") FLinearColor UnboundInk = FLinearColor(1, .48f, .105f);
+    UPROPERTY(EditAnywhere, Category = "Inscription") TSoftObjectPtr<class UMaterialInterface> QuillMaterial;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = ".3", ClampMax = "2")) float SealSize = 1.24f;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = "20")) float DrawSpan = 148;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float SwishBend = .13f;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = ".12", ClampMax = "2"))
+    float SwishLifetime = .62f;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = ".1", ClampMax = "3"))
+    float LinkStrength = 1.f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") bool ShowReady = true;
+    UPROPERTY(EditAnywhere, Category = "Inscription") FLinearColor ReadyColor = FLinearColor(.36f, 1, .76f);
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = "0", ClampMax = ".4"))
+    float InputBuffer = .18f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") bool SteadyBetweenStrokes = true;
+    UPROPERTY(EditAnywhere, Category = "Inscription", meta = (ClampMin = "4", ClampMax = "100"))
+    float FlickDistance = 12.f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") bool Engrave = true;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float FadeSeconds = .24f;
+    UPROPERTY(EditAnywhere, Category = "Inscription") float Glow = 4;
+    UPROPERTY(EditAnywhere, Category = "Inscription") TMap<int32, FInscriptionStyle> Styles;
+    UPROPERTY(EditAnywhere, Category = "Balance") float Vitality = 1000;
+    UPROPERTY(EditAnywhere, Category = "Balance") float OverchargeMultiplier = 1.5f;
+    UPROPERTY(EditAnywhere, Category = "Balance") float FreezeTime = .36f;
+    UPROPERTY(EditAnywhere, Category = "Balance") float StaggerTime = .34f;
+    UPROPERTY(EditAnywhere, Category = "Balance") float ChainScale = .65f;
+    UPROPERTY(EditAnywhere, EditFixedSize, BlueprintReadOnly, Category = "Weaving",
+              meta = (EditFixedOrder, TitleProperty = "Label"))
+    TArray<FTechnique> Techniques;
+
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float WeaveMove = 0.45f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float Evade = 0.21f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float DodgeCooldown = 1.1f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float Regen = 6;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float RestRegen = 10;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float FlightDrain = 5;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float ChillScale = 0.53f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float Countdown = 3;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float PrisonHP = 150;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float Flinch = 0.16f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float FieldInterval = 0.55f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) int32 OrbitCount = 3;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) int32 AirShots = 3;
+
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float LandingRecovery = 0.32f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = "0")) float BotThink = 0.68f;
+
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey CancelKey = EKeys::Q;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey ConfirmKey = EKeys::LeftMouseButton;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey DrawKey = EKeys::RightMouseButton;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey LockKey = EKeys::MiddleMouseButton;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey DodgeKey = EKeys::LeftShift;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey JumpKey = EKeys::SpaceBar;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey DescendKey = EKeys::C;
+    UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "1")) float AirBraking = 1800;
+    UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "1")) float AirAcceleration = 3600;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey PracticeBotKey = EKeys::B;
+    UPROPERTY(EditAnywhere, Category = "Keyboard") FKey ResetKey = EKeys::R;
+
+    UPROPERTY(EditAnywhere, Category = "Balance", meta = (ClampMin = ".1")) float HoldSeconds = 5;
+    UPROPERTY(EditAnywhere, Category = "Balance") float MomentumThreshold = 350;
+    UPROPERTY(EditAnywhere, Category = "Balance") float RushMultiplier = 1.22f;
+    UPROPERTY(EditAnywhere, Category = "Balance") float DiveHeight = 400;
+    UPROPERTY(EditAnywhere, Category = "Balance") float SteamOpacity = .22f;
+    UPROPERTY(EditAnywhere, Category = "Balance") float CircuitWidth = 95;
+    UPROPERTY(EditAnywhere, Category = "Balance") float OrbitRadius = 118;
+    UPROPERTY(EditAnywhere, Category = "Balance") float OrbitDegreesPerSecond = 170;
+    UPROPERTY(EditAnywhere, Category = "Balance") float ShotLifetime = 3;
+    UPROPERTY(EditAnywhere, Category = "Presentation") bool DebugShapes = false;
+    UPROPERTY(EditAnywhere, Category = "Presentation") bool RawHUD = true;
+};
+
+UCLASS(BlueprintType)
+class UInscriptionPreset : public UDataAsset
+{
+    GENERATED_BODY()
+  public:
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FWeaveRules Rules;
+};
+namespace Inscription
+{
+void Parse(FInscriptionTrace &Ink, const FWeaveRules &Rules);
+ETechnique Resolve(const FInscriptionTrace &Ink, const FWeaveRules &Rules);
+TArray<FIntPoint> Example(int32 First, int32 Second, EFinish Finish);
+} // namespace Inscription
+UCLASS()
+class UWeaveRelease : public UGameplayAbility
+{
+    GENERATED_BODY()
+  public:
+    UWeaveRelease();
+    virtual void ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo *Info,
+                                 const FGameplayAbilityActivationInfo Activation,
+                                 const FGameplayEventData *Event) override;
+};
+
+UCLASS(ClassGroup = Combat, meta = (BlueprintSpawnableComponent))
+class UArcaneWeaving : public UActorComponent
+{
+    GENERATED_BODY()
+  public:
+    UArcaneWeaving();
+    virtual void BeginPlay() override;
+    virtual void TickComponent(float Dt, ELevelTick Type, FActorComponentTickFunction *Fn) override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Props) const override;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Weaving") FWeaveRules Rules;
+
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weaving") EWeavePhase Phase = EWeavePhase::Neutral;
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Weaving") ETechnique Current = ETechnique::ArcBolt;
+    UPROPERTY(Replicated) TArray<float> Ends;
+    UPROPERTY(Replicated) TObjectPtr<APawn> Rival;
+    UPROPERTY(Replicated) FVector Point;
+    UPROPERTY(Replicated) bool Locked = false;
+    UPROPERTY(Replicated) bool Manual = false;
+    UPROPERTY(Replicated) bool Bot = false;
+    UPROPERTY(Replicated) int32 Wins = 0;
+    UPROPERTY(Replicated) int32 Shards = 0;
+    UPROPERTY(Replicated) float Until = 0;
+    UPROPERTY(Replicated) float Started = 0;
+    UPROPERTY(Replicated) float DodgeEnd = 0;
+    UPROPERTY(Replicated) float Chill = 0;
+    UPROPERTY(Replicated) float Frozen = 0;
+    UPROPERTY(Replicated) float Blind = 0;
+    UPROPERTY(Replicated) float Flight = 0;
+    UPROPERTY(Replicated) float Charge = 0;
+    UPROPERTY(Replicated) float FloatEnd = 0;
+
+    UPROPERTY(Replicated) FInscriptionTrace Ink;
+    UPROPERTY(Replicated) FString Feedback;
+    UFUNCTION(Server, Reliable) void BeginInk(int32 Serial);
+    UFUNCTION(Server, Unreliable) void PreviewInk(int32 Serial, const TArray<FIntPoint> &Points);
+    UFUNCTION(Server, Reliable) void FinishInk(int32 Serial, const TArray<FIntPoint> &Points);
+    bool IsDrawing() const
+    {
+        return Capturing || (Phase == EWeavePhase::Drawing && (Rules.SteadyBetweenStrokes || !Ink.Sustained));
+    }
+    UPROPERTY(Transient) TObjectPtr<UInkCollection> Artwork;
+    const FInkCue *Art(ETechnique Spell) const;
+    bool Floating() const
+    {
+        return Flight > Now() || FloatEnd > Now();
+    }
+    void PaintInk();
+    void InitInk();
+    bool CanFire() const;
+    float Now() const;
+    float Mana() const;
+    float Health() const;
+    AMageCharacter *Mage() const;
+    UAbilitySystemComponent *ASC() const;
+    UArcaneWeaving *Other() const;
+    const FTechnique &Def(ETechnique Id) const
+    {
+        return Rules.Techniques[(int32)Id];
+    }
+    const FTechnique &Active() const
+    {
+        return Def(Current);
+    }
+    bool Choosing() const;
+
+    UFUNCTION(BlueprintPure, Category = "Weaving") FString Status() const;
+    FVector Aim() const;
+    FVector TargetPoint(const FTechnique &T) const;
+    UFUNCTION(Server, Reliable) void Command(EWeaveCommand Op, int32 Value = 0);
+    void Release();
+    void Enter(EWeavePhase NewPhase, float Seconds = 0);
+    void ResetRound(bool NewMatch);
+    void Strike(const FTechnique &T, FVector Center, float Scale = 1, bool Direct = false);
+    void Impact(ETechnique Id, FVector Center);
+    UFUNCTION(NetMulticast, Unreliable) void Cue(ETechnique Id, FVector Where);
+    void Shoot(ETechnique Id, FVector Start, FVector Direction, float Scale = 1);
+    bool HiddenBySteam() const;
+
+  private:
+    friend class FWeaveTest;
+    friend class AWeaveForm;
+    FInscriptionTrace LocalInk, Painted, SavedInk, LocalBase;
+    TArray<FIntPoint> Stroke;
+    float SealStart = 0;
+    float SwishStart = -10, BufferedDraw = -1, BufferedCast = -1;
+    int32 SwishSerial = -1;
+    bool PredictHold = false;
+    int32 SealMask = 0;
+    void ReadStroke(FInscriptionTrace &Out, const FInscriptionTrace &Prior, const TArray<FIntPoint> &Input) const;
+    bool Capturing = false;
+    int32 Sequence = 0;
+    float NextSample = 0, NextPreview = 0, FadeStart = -1, LastAura = -10;
+    FVector2D MousePath = FVector2D::ZeroVector;
+    UPROPERTY() TObjectPtr<class UStaticMeshComponent> Plate;
+    UPROPERTY(Transient) TMap<int32, TObjectPtr<class UMaterialInstanceDynamic>> SealMIDs;
+    UPROPERTY(Transient) TArray<TObjectPtr<class UNiagaraSystem>> WarmAuras;
+    UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> Brush;
+    UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> BrushInk;
+    UPROPERTY() TObjectPtr<class UStaticMesh> InkPlane;
+    int32 BrushCount = 0, BrushTail = -1, BrushSerial = -1;
+    FIntPoint BrushLast = FIntPoint::ZeroValue;
+    UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> Auras;
+    int32 AuraMask = 0;
+    void HandleInput(float Dt);
+    void Think();
+    void SpawnBot();
+    void UpdateRound();
+    void Startup();
+    void Interrupt(float Time);
+    void Simulate(float Dt);
+    void SetMovement();
+    void ChangeMana(float Delta);
+    void Field(ETechnique Id, FVector Where);
+    void ProjectileHit(ETechnique Id, FVector Where, bool Direct, float Scale);
+    FTransform Home;
+    FVector Direction, Origin, Destination;
+    float NextRivalScan = 0;
+    bool InSpellFlight = false;
+    float PriorBrake = 0, PriorSpeed = 0, PriorAccel = 0;
+    float Walk = 480, Gravity = 1, LastSpend = -10, NextThink = 0, MotionEnd = 0, NextTrail = 0, OrbitEnd = 0,
+          Takeoff = 0;
+    UPROPERTY(Replicated) int32 Shots = 0;
+    bool WasAir = false, HitDash = false, ManualHeld = false;
+    TWeakObjectPtr<UAbilitySystemComponent> BoundSystem;
+    void HealthChanged(const FOnAttributeChangeData &Data);
+};
+
+UENUM()
+enum class EFormKind : uint8
+{
+    Bolt,
+    Field,
+    Prison,
+    Orbit,
+    Meteor,
+    Wave,
+    Trail
+};
+UCLASS()
+class AWeaveForm : public AActor
+{
+    GENERATED_BODY()
+  public:
+    AWeaveForm();
+    UPROPERTY(Replicated) ETechnique Id = ETechnique::ArcBolt;
+    UPROPERTY(Replicated) EFormKind Kind = EFormKind::Bolt;
+    UPROPERTY(Replicated) float Radius = 20;
+    UPROPERTY(Replicated) float Integrity = 0;
+    UPROPERTY() TObjectPtr<UArcaneWeaving> Source;
+    FVector Velocity, Start, Goal;
+    float Birth = 0, Expires = 0, Next = 0, Scale = 1;
+    int32 Index = 0;
+    float Applied = 0;
+    bool Hit = false, Reflected = false;
+    void Init(UArcaneWeaving *OwnerWeave, ETechnique Spell, EFormKind Type, FVector Location, float Life);
+    void Simulate(float Dt);
+    virtual void Tick(float Dt) override;
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Props) const override;
+
+  private:
+    bool Shown = false;
+};

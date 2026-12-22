@@ -1,0 +1,269 @@
+#include "ArcaneWeaving.h"
+#include "MageCharacter.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Engine/StaticMesh.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+
+namespace
+{
+const FTransform HiddenMark(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector);
+}
+void UArcaneWeaving::InitInk()
+{
+    auto *M = Mage();
+    if (!InkPlane)
+        return;
+    auto Prepare = [&](UStaticMeshComponent *Comp) {
+        Comp->SetMobility(EComponentMobility::Movable);
+        Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Comp->SetCanEverAffectNavigation(false);
+        Comp->SetCastShadow(false);
+        Comp->SetStaticMesh(InkPlane);
+        Comp->RegisterComponent();
+    };
+
+    for (const auto &It : Rules.Styles)
+    {
+        if (auto *Parent = It.Value.SealMaterial.LoadSynchronous())
+            SealMIDs.Add(It.Key, UMaterialInstanceDynamic::Create(Parent, this));
+        if (!Artwork || !Artwork->Auras.Contains(It.Key))
+            if (auto *Aura = It.Value.Aura.LoadSynchronous())
+                WarmAuras.AddUnique(Aura);
+    }
+    Plate = NewObject<UStaticMeshComponent>(M);
+    Plate->ComponentTags.Add(TEXT("InscriptionSeal"));
+    Plate->SetVisibility(false);
+    Plate->SetTranslucentSortPriority(2);
+    Prepare(Plate);
+    Brush = NewObject<UInstancedStaticMeshComponent>(M);
+    Brush->SetTranslucentSortPriority(4);
+    Brush->SetVisibleInRayTracing(false);
+    Brush->SetVisibility(false);
+    Prepare(Brush);
+    if (auto *Material = Rules.QuillMaterial.LoadSynchronous())
+        BrushInk = Brush->CreateDynamicMaterialInstance(0, Material);
+    TArray<FTransform> Pool;
+    Pool.Init(HiddenMark, 128);
+    Brush->AddInstances(Pool, false, false, false);
+}
+void UArcaneWeaving::PaintInk()
+{
+    if (GetNetMode() == NM_DedicatedServer)
+        return;
+    auto *M = Mage();
+    bool Live = Choosing() || Capturing;
+    if (!Live && Painted.Points.IsEmpty() && AuraMask == 0 && Flight <= Now() && Charge <= Now())
+        return;
+    if (Live)
+    {
+        Painted = (Capturing || PredictHold) ? LocalInk : Ink;
+        FadeStart = -1;
+    }
+    else if (FadeStart < 0)
+        FadeStart = Now();
+    float Alpha = Live ? 1.f : 1 - FMath::Clamp((Now() - FadeStart) / FMath::Max(.01f, Rules.FadeSeconds), 0.f, 1.f);
+    auto &I = Painted;
+    int Mask = Live ? I.Schools : Flight > Now() ? 3 : Charge > Now() ? 1 : 0;
+    if (AuraMask != Mask)
+    {
+        for (auto A : Auras)
+            if (IsValid(A))
+                A->DestroyComponent();
+        Auras.Reset();
+        AuraMask = Mask;
+        LastAura = -10;
+    }
+    FVector Base = M->GetActorLocation();
+    FLinearColor Mixed = FLinearColor::Black;
+    if (Mask)
+    {
+        bool Spawn = Now() - LastAura > 1.25f;
+        if (Spawn)
+        {
+            LastAura = Now();
+            Auras.RemoveAll([](const auto &A) { return !IsValid(A.Get()); });
+        }
+        int Parts = 0;
+        for (int Bit : {1, 2, 4, 8})
+            if (Mask & Bit)
+            {
+                auto *Style = Rules.Styles.Find(Bit);
+                if (!Style)
+                    continue;
+                Mixed += Style->Ink;
+                ++Parts;
+                if (Spawn && Auras.Num() < 4)
+                {
+                    const auto *Pair = Rules.Styles.Find(Mask);
+                    bool Override = Pair && !Pair->Aura.IsNull() && Mask != Bit;
+                    if (Override && Parts > 1 && (!Artwork || !Artwork->Auras.Contains(Mask)))
+                        continue;
+                    const auto &S = Override ? *Pair : *Style;
+                    const auto *ArtAura = Artwork ? Artwork->Auras.Find(Mask) : nullptr;
+                    if (auto *FX = ArtAura ? (Parts == 1 ? ArtAura->First.Get() : ArtAura->Second.Get()) : S.Aura.Get())
+                    {
+                        auto *A = UNiagaraFunctionLibrary::SpawnSystemAttached(
+                            FX, M->GetRootComponent(), NAME_None, FVector(0, 0, -76), FRotator::ZeroRotator,
+                            EAttachLocation::KeepRelativeOffset, true, false, ENCPoolMethod::None, false);
+                        if (A)
+                        {
+                            A->SetRelativeScale3D(FVector(ArtAura ? ArtAura->Scale : S.Scale));
+                            A->Activate();
+                            Auras.Add(A);
+                        }
+                    }
+                }
+            }
+        Mixed *= 1.f / FMath::Max(1, Parts);
+        if (auto *Pair = Rules.Styles.Find(Mask))
+            Mixed = Pair->Ink;
+    }
+    if (Alpha <= 0 || I.Points.IsEmpty() || !InkPlane)
+    {
+        if (Plate)
+            Plate->SetVisibility(false);
+        if (Brush)
+            Brush->SetVisibility(false);
+        BrushTail = -1;
+        SealMask = 0;
+        Painted = {};
+        return;
+    }
+    const float Time = Now();
+    if (SealMask != I.Schools)
+    {
+        SealMask = I.Schools;
+        SealStart = Time;
+    }
+    const bool Pair = I.First && I.First != I.Schools;
+    const FVector X = FRotationMatrix(I.Facing).GetUnitAxis(EAxis::Y);
+    const FVector Y = FRotationMatrix(I.Facing).GetUnitAxis(EAxis::Z);
+    const double Span = Rules.PlaneSize;
+    const FVector O =
+        Base + I.Facing.Vector() * Rules.PlaneDistance + X * Rules.PlaneSide + FVector(0, 0, Rules.PlaneHeight);
+    auto *Style = Rules.Styles.Find(SealMask);
+    auto *MID = SealMIDs.FindRef(SealMask).Get();
+    if (Style && MID && Rules.Engrave)
+    {
+        float T = FMath::Clamp(
+            (Time - SealStart) / FMath::Max(.01f, Pair ? Style->MergeSeconds : Rules.SealBloomSeconds), 0.f, 1.f);
+        float Pulse = FMath::Square(1 - T);
+        float Kick = FMath::Sin(T * PI) * Style->BloomKick;
+        double Size = Span * .01 * Rules.SealSize * (1 - .28 * Pulse + Kick + .10 * (1 - Alpha));
+        const FQuat Face = FQuat(I.Facing.Vector(), FMath::DegreesToRadians(Style->EntryDegrees * Pulse)) *
+                           FRotationMatrix::MakeFromXY(-X, -Y).ToQuat();
+        Plate->SetWorldTransform(FTransform(Face, O, FVector(Size, Size, 1)));
+        if (Plate->GetMaterial(0) != MID)
+            Plate->SetMaterial(0, MID);
+        if (Pair)
+            MID->SetScalarParameterValue(TEXT("Merge"), T);
+        MID->SetScalarParameterValue(TEXT("Visibility"), Alpha);
+        MID->SetScalarParameterValue(TEXT("Ignition"), Pulse + Kick * (Pair ? Rules.LinkStrength : 1.f));
+        MID->SetScalarParameterValue(TEXT("Etch"), Rules.EtchWeight);
+        MID->SetScalarParameterValue(TEXT("Runes"), Rules.RuneCount / 36.f);
+        MID->SetScalarParameterValue(TEXT("Motion"), Rules.RingSpeed / .32f);
+        MID->SetScalarParameterValue(TEXT("Brightness"), Rules.Glow * .185f);
+        Plate->SetVisibility(true);
+    }
+    else
+        Plate->SetVisibility(false);
+    using V = FVector2D;
+    Brush->SetWorldTransform(FTransform(FRotationMatrix::MakeFromXY(X, Y).ToQuat(), O));
+    auto Map = [&](V P) { return FVector(P.X * Span, P.Y * Span, 0); };
+    int Keep = 0;
+    if (!BrushInk)
+        return;
+    BrushInk->SetVectorParameterValue(
+        TEXT("Tint"), I.Schools ? FLinearColor::LerpUsingHSV(Rules.UnboundInk, Mixed, .26f) : Rules.UnboundInk);
+    BrushInk->SetScalarParameterValue(TEXT("Visibility"), Alpha);
+    TArray<FTransform, TInlineAllocator<4>> Marks;
+    auto StrokeSegment = [&](V A, V B, double Width) {
+        FVector Start = Map(A), End = Map(B);
+        FVector D = End - Start;
+        if (D.SizeSquared() < .001 || Width < .025)
+            return;
+        auto Rot = FRotationMatrix::MakeFromXZ(D, FVector::UpVector).ToQuat();
+        Marks.Emplace(Rot, (Start + End) * .5,
+                      FVector((D.Size() * 1.12 + Width * 1.1) / 100, Width * Rules.Thickness * .057, 1));
+    };
+    // Preserve the actual stroke curvature. Never replace a gesture with a direction icon.
+    int Tail = Rules.Engrave ? I.Tail : 0;
+    int Last = I.Points.Num() - 1;
+    const bool Finish = Tail && I.Finish != EFinish::None && Phase != EWeavePhase::Drawing;
+    if (!Finish && BrushTail == Tail && BrushSerial == I.Serial && Last >= Tail + BrushCount &&
+        I.Points[Tail + BrushCount] == BrushLast)
+        Keep = BrushCount;
+    BrushTail = Finish ? -1 : Tail;
+    BrushSerial = I.Serial;
+    BrushLast = I.Points.Last();
+    if (Last > Tail)
+    {
+        V Anchor(I.Points[Tail]);
+        double Extent = 1;
+        if (Finish)
+            for (int k = Tail + 1; k <= Last; k++)
+                Extent = FMath::Max(Extent, (V(I.Points[k]) - Anchor).Size());
+        // While drawing, never turn the first edge of a possible second loop into a flick.
+
+        if (Finish && SwishSerial != I.Serial)
+        {
+            SwishSerial = I.Serial;
+            SwishStart = Time;
+        }
+        double Age01 = Finish ? FMath::Clamp((Time - SwishStart) / FMath::Max(.12f, Rules.SwishLifetime), 0.f, 1.f) : 0;
+        double Head = FMath::Min(1., .3 + Age01 * 4.);
+        double Erase = FMath::Clamp((Age01 - .28) / .72, 0., 1.);
+        double Gain =
+            Finish ? FMath::Clamp(1.06 / Extent, .00001, .055) : .78 / FMath::Max(double(Rules.DrawSpan), 20.);
+        V Offset = Tail ? V(.23, 0) : V::ZeroVector;
+        if (Finish)
+        {
+            V Axis = (V(I.Points.Last()) - Anchor).GetSafeNormal();
+            Offset = V(0, Pair ? -.18 : -.12) - Axis * (Extent * Gain * .42);
+        }
+        int Segments = Finish ? FMath::Clamp(Last - Tail, 20, 48) : Last - Tail;
+        auto Swish = [&](double U) {
+            double F = U * (Last - Tail);
+            int K = FMath::Min(FMath::FloorToInt(F) + Tail, Last - 1);
+            V P = FMath::Lerp(V(I.Points[K]), V(I.Points[K + 1]), F - (K - Tail)) - Anchor;
+            V Axis = (V(I.Points.Last()) - Anchor).GetSafeNormal();
+            double Bend = Rules.SwishBend * (FMath::Sin(U * PI * 1.42 - .3) + .5 * U);
+            return Offset + P * Gain + V(-Axis.Y, Axis.X) * (Finish ? Bend : 0.);
+        };
+        if (!Finish)
+        {
+            for (int k = Keep; k < Segments; k++)
+            {
+                auto Position = [&](int Index) { return Offset + (V(I.Points[Tail + Index]) - Anchor) * Gain; };
+                StrokeSegment(Position(k), Position(k + 1), .8);
+            }
+        }
+        else
+            for (int k = 0; k < Segments; k++)
+            {
+                double U = (k + .5) / Segments;
+                if (U < Erase || U > Head)
+                    continue;
+                double Width = FMath::Sin(PI * U) * (.6 + 2.8 * U) * (1 - Erase);
+                {
+                    V Drift = V(-.022, .047) * FMath::Sin(PI * U);
+                    StrokeSegment(Swish(double(k) / Segments) + Drift, Swish(double(k + 1) / Segments) + Drift,
+                                  Width * .21);
+                }
+                StrokeSegment(Swish(double(k) / Segments), Swish(double(k + 1) / Segments), Width);
+            }
+    }
+    const int Capacity = Brush->GetInstanceCount();
+    if (Marks.Num() > Capacity - Keep)
+        Marks.SetNum(Capacity - Keep);
+    const int Count = Keep + Marks.Num();
+    while (Keep + Marks.Num() < BrushCount)
+        Marks.Add(HiddenMark);
+    if (!Marks.IsEmpty())
+        Brush->BatchUpdateInstancesTransforms(Keep, MakeArrayView(Marks), false, false, true);
+    BrushCount = Count;
+    Brush->SetVisibility(Count > 0);
+}

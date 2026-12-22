@@ -1,0 +1,11 @@
+// Three pigment bands over a midnight keyline. Retain the source's animated intensity envelope.
+float3 rgb=OriginalRGB;
+rgb=max(rgb,0);
+float v=max(rgb.r,max(rgb.g,rgb.b));
+float t=(v*Exposure)/(v*Exposure+.85);
+float w=max(.002,Edge);
+float3 color=lerp(Ink.rgb,Shade.rgb,smoothstep(.055,.13,t));
+color=lerp(color,Pigment.rgb,smoothstep(Cut-w,Cut+w,t));
+color=lerp(color,Paper.rgb,smoothstep(Highlight-w,Highlight+w,t));
+float3 printed=color*min(max(.01,Peak),.75+v*.62)*saturate(v*8);
+return lerp(rgb,printed,saturate(Blend));
