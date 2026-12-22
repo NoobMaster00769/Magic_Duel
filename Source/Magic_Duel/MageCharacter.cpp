@@ -47,6 +47,8 @@ AMageCharacter::AMageCharacter()
 	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
 	CameraBoom->SetupAttachment(RootComponent);
 	CameraBoom->TargetArmLength = 380.0f;
+	// Keep the opponent and the hand-to-target line clear of Manny during lock-on.
+	CameraBoom->SocketOffset = FVector(0.0, 98.0, 23.0);
 	CameraBoom->TargetOffset = FVector(0.0f, 0.0f, 65.0f);
 	CameraBoom->bUsePawnControlRotation = true;
 	CameraBoom->bEnableCameraLag = true;

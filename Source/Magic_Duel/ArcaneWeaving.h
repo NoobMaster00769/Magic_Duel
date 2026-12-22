@@ -221,6 +221,7 @@ struct FInkCue
     UPROPERTY(EditAnywhere) bool UseStrokes = true;
     UPROPERTY(EditAnywhere) bool ShowTravel = true;
     UPROPERTY(EditAnywhere) bool ShowBurst = true;
+    UPROPERTY(EditAnywhere, meta = (ClampMin = ".08", ClampMax = "3")) float BurstWindow = 1.2f;
     UPROPERTY(EditAnywhere, meta = (TitleProperty = "Label")) TArray<FSpellStroke> Strokes;
     UPROPERTY(EditAnywhere) TObjectPtr<UMageSpellVfx> Look;
     UPROPERTY(EditAnywhere) TObjectPtr<UNiagaraSystem> Charge;
@@ -244,6 +245,14 @@ class UInkCollection : public UDataAsset
     GENERATED_BODY()
   public:
     UInkCollection();
+    UPROPERTY(EditAnywhere, Category = "Readability", meta = (ClampMin = "-1", ClampMax = "1"))
+    float CombatBlur = .025f;
+    UPROPERTY(EditAnywhere, Category = "Readability") float PenFlare = 1.f;
+    UPROPERTY(EditAnywhere, Category = "Movement") TObjectPtr<UNiagaraSystem> FootDust;
+    UPROPERTY(EditAnywhere, Category = "Movement") TObjectPtr<UNiagaraSystem> Evasion;
+    UPROPERTY(EditAnywhere, Category = "Movement") TObjectPtr<UNiagaraSystem> DodgeGlint;
+    UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0")) float MovementScale = 1.f;
+    UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0")) float StepSpacing = 185.f;
     UPROPERTY(EditAnywhere, meta = (TitleProperty = "Spell")) TArray<FInkCue> Spells;
     UPROPERTY(EditAnywhere) TMap<int32, FInkAura> Auras;
 };
@@ -466,6 +475,11 @@ class UArcaneWeaving : public UActorComponent
     friend class FWeaveTest;
     friend class FSpellReel;
     TArray<FPlayingStroke> Playing;
+    void MovementInk(float Dt);
+    void Punctuation(UNiagaraSystem *System, FVector Location, float Size, float Life);
+    UFUNCTION(NetMulticast, Unreliable) void EvadeInk();
+    float FootDistance = 0, PreviousVertical = 0, LastGlint = -10;
+    bool PrevAir = false, PrevDash = false, RightFoot = false;
     void DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Site, AWeaveForm *Form = nullptr);
     void UpdateStrokes(bool Clear = false);
     UFUNCTION(NetMulticast, Unreliable) void MotionInk(ETechnique Spell);
@@ -490,6 +504,7 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY() TObjectPtr<class UInstancedStaticMeshComponent> Brush;
     UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> BrushInk;
     UPROPERTY() TObjectPtr<class UStaticMesh> InkPlane;
+    int32 CachedSegments = 0;
     int32 BrushCount = 0, BrushTail = -1, BrushSerial = -1;
     FIntPoint BrushLast = FIntPoint::ZeroValue;
     UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> Auras;

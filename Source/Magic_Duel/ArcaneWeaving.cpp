@@ -4,6 +4,7 @@
 #include "DrawDebugHelpers.h"
 #include "EngineUtils.h"
 #include "Engine/StaticMesh.h"
+#include "Camera/CameraComponent.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -292,6 +293,12 @@ void UArcaneWeaving::BeginPlay()
                 S.SealMaterial = It.Value.SealMaterial;
         }
         InitInk();
+        if (Artwork && Artwork->CombatBlur >= 0)
+            if (auto *View = Mage()->FindComponentByClass<UCameraComponent>())
+            {
+                View->PostProcessSettings.bOverride_MotionBlurAmount = true;
+                View->PostProcessSettings.MotionBlurAmount = Artwork->CombatBlur;
+            }
     }
     if (Rules.Techniques.Num() != (int)Tech::Count)
         Rules.Techniques = Defaults->Rules.Techniques;
@@ -487,6 +494,7 @@ void UArcaneWeaving::TickComponent(float Dt, ELevelTick Type, FActorComponentTic
         HandleInput(Dt);
     SetMovement();
     PaintInk();
+    MovementInk(Dt);
     UpdateStrokes(Phase == PhaseType::Countdown || Phase == PhaseType::Finished);
     if (!Mage()->HasAuthority())
         return;

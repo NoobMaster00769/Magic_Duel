@@ -34,7 +34,7 @@ void UArcaneWeaving::Cue_Implementation(Tech Id, FVector Where)
     if (T.Form == EWeaveForm::Ray)
         DrawStrokes(Id, EInkMoment::Beam, Where);
     const auto *CueArt = Art(Id);
-    if (T.Burst && (!CueArt || CueArt->ShowBurst))
+    if (T.Burst && (!CueArt || !CueArt->UseStrokes || CueArt->ShowBurst))
     {
         FMageNiagaraLook Burst = T.Look ? T.Look->Impact : FMageNiagaraLook{};
         Burst.System = T.Burst;
@@ -363,6 +363,12 @@ void UArcaneWeaving::Strike(const FTechnique &T, FVector Center, float Scale, bo
     auto *Target = Other();
     if (Target && (Target->Phase == PhaseType::Countdown || Target->Phase == PhaseType::Finished))
         return;
+    if (Target && Target->ASC() && Target->ASC()->HasMatchingGameplayTag(MageTags::DodgeInvulnerable) &&
+        Now() - Target->LastGlint > .35f)
+    {
+        Target->LastGlint = Now();
+        Target->EvadeInk();
+    }
     bool Cold = Target && Target->Chill > Now();
     auto Id = T.Id;
     bool Convert = Cold && T.ConvertsChill;

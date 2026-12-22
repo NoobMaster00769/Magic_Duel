@@ -5,6 +5,7 @@
 #include "TimerManager.h"
 #include "MageCharacter.h"
 #include "MageGameMode.h"
+#include "ArcaneWeaving.h"
 #include "MageImpactPresentation.h"
 #include "MageSpellData.h"
 #include "GameFramework/GameStateBase.h"
@@ -58,11 +59,19 @@ void MageVfx::SpawnBurst(UWorld& World, const FMageNiagaraLook& Look, const FVec
 	if (Burst)
 	{
 		// A one-shot slot remains bounded if a looping system is assigned to it while tuning the VFX.
+		float Window = 3.f;
+		const AMageGameMode* ActiveMode = World.GetAuthGameMode<AMageGameMode>();
+		if (!ActiveMode && World.GetGameState()) { ActiveMode = World.GetGameState()->GetDefaultGameMode<AMageGameMode>(); }
+		if (ActiveMode && ActiveMode->SpellArtwork)
+		{
+			for (const FInkCue& Art : ActiveMode->SpellArtwork->Spells)
+				if (Art.Burst == Look.System) { Window = FMath::Clamp(Art.BurstWindow, .08f, 3.f); break; }
+		}
 		FTimerHandle Cleanup;
 		World.GetTimerManager().SetTimer(Cleanup, FTimerDelegate::CreateWeakLambda(Burst, [Burst]
 		{
 			Burst->DestroyComponent();
-		}), 3.0f, false);
+		}), Window, false);
 	}
 	if (UMageImpactPresentationSubsystem* Impact = World.GetSubsystem<UMageImpactPresentationSubsystem>();
 		Impact && Impact->HandleCue(Look.System, Origin, Burst))

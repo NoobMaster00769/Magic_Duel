@@ -7,6 +7,8 @@
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "TimerManager.h"
 
 namespace
 {
@@ -85,7 +87,7 @@ void UArcaneWeaving::PaintInk()
         AimDisc->SetVisibility(Show);
     }
     bool Live = Choosing() || Capturing;
-    if (!Live && Painted.Points.IsEmpty() && AuraMask == 0 && Flight <= Now() && Charge <= Now())
+    if (!Live && Painted.Points.IsEmpty() && AuraMask == 0 && Charge <= Now())
         return;
     if (Live)
     {
@@ -103,7 +105,7 @@ void UArcaneWeaving::PaintInk()
     if (Windup)
         Alpha = 1 - Focus;
     auto &I = Painted;
-    int Mask = Live ? I.Schools : Flight > Now() ? 3 : Charge > Now() ? 1 : 0;
+    int Mask = Live ? I.Schools : Charge > Now() ? 1 : 0;
     if (AuraMask != Mask)
     {
         for (auto A : Auras)
@@ -234,9 +236,10 @@ void UArcaneWeaving::PaintInk()
     int Tail = Rules.Engrave ? I.Tail : 0;
     int Last = I.Points.Num() - 1;
     const bool Finish = Tail && I.Finish != EFinish::None && Phase != EWeavePhase::Drawing;
-    if (!Finish && BrushTail == Tail && BrushSerial == I.Serial && Last >= Tail + BrushCount &&
-        I.Points[Tail + BrushCount] == BrushLast)
-        Keep = BrushCount;
+    if (Live && !Finish && BrushTail == Tail && BrushSerial == I.Serial && Last >= Tail + CachedSegments &&
+        I.Points[Tail + CachedSegments] == BrushLast)
+        Keep = CachedSegments;
+    CachedSegments = 0;
     BrushTail = Finish ? -1 : Tail;
     BrushSerial = I.Serial;
     BrushLast = I.Points.Last();
@@ -276,10 +279,24 @@ void UArcaneWeaving::PaintInk()
         };
         if (!Finish)
         {
-            for (int k = Keep; k < Segments; k++)
+            auto Position = [&](int Index) { return Offset + (V(I.Points[Tail + Index]) - Anchor) * Gain; };
+            for (int k = Keep; k < Segments; ++k)
             {
-                auto Position = [&](int Index) { return Offset + (V(I.Points[Tail + Index]) - Anchor) * Gain; };
-                StrokeSegment(Position(k), Position(k + 1), .8);
+                const double Left = Live ? 1. : FMath::Clamp(Alpha * Segments - k, 0., 1.);
+                StrokeSegment(Position(k), FMath::Lerp(Position(k), Position(k + 1), Left), .8 * Left);
+            }
+            if (Live)
+                CachedSegments = FMath::Min(Keep + Marks.Num(), Brush->GetInstanceCount());
+            if (Artwork && Live && Artwork->PenFlare > 0)
+            {
+                const V Tip = Position(Segments);
+                const double Flare = .012 * Artwork->PenFlare;
+                for (int k = 0; k < 2; ++k)
+                {
+                    double A = Time * 3 + k * PI * .5;
+                    V Ray = V(FMath::Cos(A), FMath::Sin(A)) * Flare;
+                    StrokeSegment(Tip - Ray, Tip + Ray, 1.55 * Artwork->PenFlare);
+                }
             }
         }
         else
@@ -307,4 +324,53 @@ void UArcaneWeaving::PaintInk()
         Brush->BatchUpdateInstancesTransforms(Keep, MakeArrayView(Marks), false, false, true);
     BrushCount = Count;
     Brush->SetVisibility(Count > 0);
+}
+
+void UArcaneWeaving::Punctuation(UNiagaraSystem *System, FVector Location, float Size, float Life)
+{
+    if (!System || !Artwork || Artwork->MovementScale <= 0 || GetNetMode() == NM_DedicatedServer)
+        return;
+    if (auto *FX = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+            GetWorld(), System, Location, Mage()->GetActorRotation(), FVector(Size * Artwork->MovementScale)))
+    {
+        FTimerHandle End;
+        GetWorld()->GetTimerManager().SetTimer(
+            End, FTimerDelegate::CreateWeakLambda(FX, [FX] { FX->DestroyComponent(); }), Life, false);
+    }
+}
+void UArcaneWeaving::EvadeInk_Implementation()
+{
+    if (Artwork)
+        Punctuation(Artwork->DodgeGlint, Mage()->GetActorLocation(), .28f, .32f);
+}
+void UArcaneWeaving::MovementInk(float Dt)
+{
+    if (!Artwork || GetNetMode() == NM_DedicatedServer)
+        return;
+    auto *M = Mage();
+    auto *Move = M->GetCharacterMovement();
+    const bool Air = Move->IsFalling() || Move->IsFlying();
+    const bool Dash = Phase == EWeavePhase::Dodging;
+    FVector Feet = M->GetActorLocation() - FVector(0, 0, 80);
+    if (Phase != EWeavePhase::Countdown && Phase != EWeavePhase::Finished)
+    {
+        if (Dash && !PrevDash)
+            Punctuation(Artwork->Evasion, Feet, .14f, .26f);
+        if (Air != PrevAir && (Air ? M->GetVelocity().Z > 110 : PreviousVertical < -170))
+            Punctuation(Artwork->FootDust, Feet, Air ? .08f : FMath::Clamp(-PreviousVertical * .00024f, .09f, .22f),
+                        .35f);
+        if (!Air && !Dash && Artwork->StepSpacing > 0 && M->GetVelocity().Size2D() > 225)
+        {
+            FootDistance += M->GetVelocity().Size2D() * Dt;
+            if (FootDistance >= Artwork->StepSpacing)
+            {
+                FootDistance = 0;
+                RightFoot = !RightFoot;
+                Punctuation(Artwork->FootDust, Feet + M->GetActorRightVector() * (RightFoot ? 14 : -14), .054f, .18f);
+            }
+        }
+    }
+    PreviousVertical = M->GetVelocity().Z;
+    PrevAir = Air;
+    PrevDash = Dash;
 }

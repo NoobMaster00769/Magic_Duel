@@ -67,6 +67,11 @@ void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Si
                 P.Style.Size.X *= T.Radius;
                 P.Style.Size.Y *= T.Radius;
             }
+            if (Form && Moment == EInkMoment::Orbit)
+            {
+                P.Style.Tilt.Pitch -= Form->Index * 9;
+                P.Style.Size *= 1. - .065 * (Form->Index % 3);
+            }
             P.Fit = P.Style.Size / Extent;
             if (Extent.Z < .1)
                 P.Fit.Z = 1;
@@ -105,8 +110,16 @@ void UArcaneWeaving::UpdateStrokes(bool Clear)
         const FVector Scale = P.Fit * FMath::Lerp(FVector::OneVector, S.EndScale, T) * FMath::Max(.001f, Weight);
         const bool Ride = S.Moment == EInkMoment::Motion;
         const FVector O = Ride ? Mage()->GetActorLocation() : P.Origin;
-        const FQuat Axis =
-            (Ride ? Mage()->GetActorQuat() : P.Frame) * FRotator(0, S.Bearing + S.Revolution * Age, 0).Quaternion();
+        FQuat Basis = Ride ? Mage()->GetActorQuat() : P.Frame;
+        if (Ride && (P.Spell == ETechnique::FlashPropulsion || P.Spell == ETechnique::CometRush ||
+                     P.Spell == ETechnique::ImpactDrive))
+        {
+            if (!Mage()->HasAuthority())
+                Basis = Mage()->GetActorQuat();
+            else if (!Direction.IsNearlyZero())
+                Basis = Direction.Rotation().Quaternion();
+        }
+        const FQuat Axis = Basis * FRotator(0, S.Bearing + S.Revolution * Age, 0).Quaternion();
         const FQuat R = Axis * (S.Tilt + S.Spin * Age).Quaternion();
         const FVector Center = O + Axis.RotateVector(FMath::Lerp(S.From, S.To, T));
         C->SetRelativeTransform(

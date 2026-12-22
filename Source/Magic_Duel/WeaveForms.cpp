@@ -140,7 +140,8 @@ void AWeaveForm::Tick(float Dt)
         auto *System = T.Travel.Get();
         if (!System && T.Look)
             System = (Kind == EFormKind::Field ? T.Look->Field.System : T.Look->Flight.System).Get();
-        if (Kind == EFormKind::Meteor && !Source->Rules.UseParticleTrail)
+        // Edited Hellfire now contains only flame wisps, smoke and embers.
+        if (Kind == EFormKind::Meteor && !Source->Art(Id) && !Source->Rules.UseParticleTrail)
             System = nullptr;
         if (const auto *Style = Source->Art(Id); Style && Style->UseStrokes)
         {
@@ -152,12 +153,23 @@ void AWeaveForm::Tick(float Dt)
             if (!Style->ShowTravel)
                 System = nullptr;
         }
+        if (Kind == EFormKind::Trail)
+            System = nullptr;
         if (System && GetNetMode() != NM_DedicatedServer)
             if (auto *FX = UNiagaraFunctionLibrary::SpawnSystemAttached(System, RootComponent, NAME_None,
                                                                         FVector::ZeroVector, FRotator::ZeroRotator,
                                                                         EAttachLocation::KeepRelativeOffset, true))
                 if (auto *Art = Source->Art(Id))
                     FX->SetRelativeScale3D(FVector(Art->TravelScale));
+        if (Id == Tech::SteamVeil && System && GetNetMode() != NM_DedicatedServer)
+        {
+            // Separate the two vapour banks to leave the middle of the field readable.
+            for (float Side : {-1.f, 1.f})
+                if (auto *Bank = UNiagaraFunctionLibrary::SpawnSystemAttached(
+                        System, RootComponent, NAME_None, FVector(0, Side * Radius * .55, 27), FRotator::ZeroRotator,
+                        EAttachLocation::KeepRelativeOffset, true))
+                    Bank->SetRelativeScale3D(FVector(Source->Art(Id) ? Source->Art(Id)->TravelScale * .72f : .7f));
+        }
         if (Kind == EFormKind::Prison)
         {
             for (int i = 0; i < 8; ++i)

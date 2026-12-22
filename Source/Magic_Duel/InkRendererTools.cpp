@@ -3,6 +3,7 @@
 #include "Materials/MaterialInterface.h"
 #include "NiagaraSystem.h"
 #include "NiagaraEmitter.h"
+#include "NiagaraScript.h"
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraMeshRendererProperties.h"
 #include "NiagaraSpriteRendererProperties.h"
@@ -92,5 +93,101 @@ TArray<UMaterialInterface *> UInkRendererTools::InkSlots(UNiagaraSystem *System,
         System->MarkPackageDirty();
     }
     return Found;
+}
+
+bool UInkRendererTools::BorrowEmitter(UNiagaraSystem *Target, UNiagaraSystem *Source, FName Layer, FName Alias)
+{
+    if (!Source || !Target || Target == Source || !Target->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")))
+        return false;
+    for (const auto &H : Target->GetEmitterHandles())
+        if (H.GetName() == Alias)
+            return true;
+    for (const auto &H : Source->GetEmitterHandles())
+    {
+        if (H.GetName() != Layer || !H.GetEmitterData())
+            continue;
+        Target->Modify();
+        auto Copy = Target->DuplicateEmitterHandle(H, Alias);
+        for (auto &Part : Target->GetEmitterHandles())
+            if (Part.GetId() == Copy.GetId())
+                Part.SetIsEnabled(true, *Target, false);
+        Target->PostEditChange();
+        Target->MarkPackageDirty();
+        return Copy.GetEmitterData() != nullptr;
+    }
+    return false;
+}
+
+TArray<FString> UInkRendererTools::RetuneInk(UNiagaraSystem *System, float Density, float Lifetime,
+                                             const TArray<FString> &Mute, const TArray<FString> &Follow)
+{
+    TArray<FString> Report;
+    if (!System || !System->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")))
+        return Report;
+    const bool Apply = Density > 0;
+    if (Apply)
+        System->Modify();
+    for (auto &Handle : System->GetEmitterHandles())
+    {
+        auto *D = Handle.GetEmitterData();
+        if (!D)
+            continue;
+        const FString Label = Handle.GetName().ToString();
+        if (Apply && Mute.Contains(Label))
+            Handle.SetIsEnabled(false, *System, false);
+        if (Apply && Follow.Contains(Label))
+            D->bLocalSpace = true;
+        FString Line = Label + (D->bLocalSpace ? TEXT("@") : TEXT(""));
+        if (!Handle.GetIsEnabled())
+            Line += TEXT("(off)");
+        TArray<UNiagaraScript *> Scripts;
+        D->GetScripts(Scripts, false, false);
+        TSet<UNiagaraScript *> Seen;
+        for (auto *Script : Scripts)
+        {
+            if (!Script || Seen.Contains(Script))
+                continue;
+            Seen.Add(Script);
+            auto &Store = Script->RapidIterationParameters;
+            TArray<FNiagaraVariable> Vars;
+            Store.GetParameters(Vars);
+            for (auto &V : Vars)
+            {
+                const FString Name = V.GetName().ToString();
+                const bool Life = Name.EndsWith(TEXT(".Lifetime"));
+                const bool Count = Name.EndsWith(TEXT(".Spawn Count")) || Name.EndsWith(TEXT(".SpawnCount"));
+                const bool Rate = Name.EndsWith(TEXT(".Spawn Rate")) || Name.EndsWith(TEXT(".SpawnRate"));
+                if (!Life && !Count && !Rate)
+                    continue;
+                if (V.GetType() == FNiagaraTypeDefinition::GetFloatDef())
+                {
+                    float Val = Store.GetParameterValue<float>(V);
+                    if (Apply && Val > 0 && (Life || Val > 2))
+                    {
+                        Val *= Life ? Lifetime : Density;
+                        Store.SetParameterValue(Val, V);
+                    }
+                    Line += FString::Printf(TEXT(" %s%.2f"), Life ? TEXT("L") : TEXT("R"), Val);
+                }
+                else if (Count && V.GetType() == FNiagaraTypeDefinition::GetIntDef())
+                {
+                    int32 N = Store.GetParameterValue<int32>(V);
+                    if (Apply && N > 2)
+                    {
+                        N = FMath::Max(1, FMath::RoundToInt(N * Density));
+                        Store.SetParameterValue(N, V);
+                    }
+                    Line += FString::Printf(TEXT(" N%d"), N);
+                }
+            }
+        }
+        Report.Add(Line);
+    }
+    if (Apply)
+    {
+        System->PostEditChange();
+        System->MarkPackageDirty();
+    }
+    return Report;
 }
 #endif
