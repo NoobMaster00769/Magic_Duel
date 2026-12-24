@@ -1,5 +1,8 @@
 #include "MageMannyAnimation.h"
 
+#include "ArcaneWeaving.h"
+#include "MageCharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimNodeBase.h"
 #include "Animation/AnimMontage.h"
@@ -52,6 +55,151 @@ namespace
 	}
 }
 
+// Game-thread state is copied here before the animation worker reads the pose.
+struct FMageMovementLayer
+{
+	FMageMovementPose Style;
+	float Air = 0, Launch = 0, AirTime = 0, Drive = 0, Dive = 0, Load = 0, Brake = 0;
+	float Landing = 0, ContactAge = 1, ArmFreedom = 1, Forward = 0, Lateral = 0;
+	float DriveX = 1, DriveY = 0, Handedness = 1, EndDrive = 0, Extension = 0;
+	bool bTravelling = false, bAwaitGround = false, bVisible = false;
+
+	void Sample(APawn* Pawn, float Dt)
+	{
+		const AMageCharacter* Mage = Cast<AMageCharacter>(Pawn);
+		const UArcaneWeaving* W = Mage ? Mage->Weaving.Get() : nullptr;
+		if (!W || !W->Rules.Techniques.IsValidIndex(int32(W->Current)) ||
+			W->Phase == EWeavePhase::Countdown || W->Phase == EWeavePhase::Finished)
+		{
+			*this = {};
+			return;
+		}
+		Style = MageAnimation::GetLibrary(*Mage).MovementPose;
+		const auto& T = W->Active();
+		const float Time = W->Now();
+		const float Elapsed = FMath::Max(0.f, Time - W->Started);
+		const float Window = W->Until - W->Started;
+		const bool bCast = W->Phase == EWeavePhase::Casting;
+		const bool bRecover = W->Phase == EWeavePhase::Recovery;
+		const bool bDodge = W->Phase == EWeavePhase::Dodging;
+		const bool bDash = T.Form == EWeaveForm::Dash;
+		const bool bDive = W->Current == ETechnique::ThunderDive;
+		const bool bLift = W->Current == ETechnique::Stormflight || W->Current == ETechnique::Ascension;
+		// The release phase includes travel. On collision Simulate starts a shorter recovery.
+		const bool bMove = bRecover && (bDash || bDive) && Window > T.Recovery + .01f && Elapsed < T.Duration;
+		const bool bFloat = W->Floating();
+		const bool bGround = Mage->GetCharacterMovement()->IsMovingOnGround();
+		const FVector Local = Mage->GetActorTransform().InverseTransformVectorNoScale(Mage->GetVelocity());
+		const float Response = FMath::Max(.01f, Style.Response);
+		auto Ease = [Dt](float& Value, float Target, float Seconds)
+		{
+			Value = FMath::Lerp(Value, Target, 1.f - FMath::Exp(-Dt / Seconds));
+		};
+		if (bFloat || (bMove && bDive))
+			bAwaitGround = true;
+		ContactAge += Dt;
+		if (bAwaitGround && bGround && !bFloat && !bMove)
+		{
+			bAwaitGround = false;
+			ContactAge = 0;
+		}
+		const float Settle = FMath::Max(.08f, Style.SettleSeconds);
+		Landing = FMath::SmoothStep(0.f, .055f, ContactAge) * (1.f - FMath::SmoothStep(.055f, Settle, ContactAge));
+		AirTime = bFloat ? AirTime + Dt : 0;
+		Ease(Air, bFloat ? 1.f : bAwaitGround && !bMove ? .42f : 0.f, Response);
+		Ease(Launch, bFloat ? 1.f - FMath::SmoothStep(.08f, W->Rules.StormLiftSeconds + .12f, AirTime) : 0.f, Response);
+		Ease(Forward, FMath::Clamp(float(Local.X / 850.), -1.f, 1.f), Response * 1.6f);
+		Ease(Lateral, FMath::Clamp(float(Local.Y / 700.), -1.f, 1.f), Response * 1.6f);
+		Ease(ArmFreedom, (bCast || (bRecover && !bDash && !bLift && !bDive)) ? Style.ArmsWhileCasting : 1.f, Response);
+		const float Wind = bCast && (bDash || bLift || bDive) ?
+			FMath::SmoothStep(0.f, .85f, Elapsed / FMath::Max(Window, .01f)) : 0.f;
+		Ease(Load, Wind, bCast ? Response : .033f);
+		const float Progress = FMath::Clamp(Elapsed / FMath::Max(.01f, bDodge ? Window : T.Duration), 0.f, 1.f);
+		const bool bPush = (bMove && bDash) || bDodge;
+		if (bPush)
+		{
+			if (!bTravelling)
+			{
+				DriveX = 1; DriveY = 0;
+				Handedness = bDodge ? 1.f : -1.f;
+			}
+			if (bDodge && Local.Size2D() > 100)
+			{
+				DriveX = Local.X / Local.Size2D();
+				DriveY = Local.Y / Local.Size2D();
+			}
+			// Reach after the initial push, then bring the trailing leg under the hips.
+			Extension = FMath::Sin(PI * Progress);
+			EndDrive = 0;
+			const float Power = bDodge ? Style.DodgeWeight :
+				W->Current == ETechnique::ImpactDrive ? Style.ImpactWeight :
+				W->Current == ETechnique::CometRush ? Style.CometWeight : Style.FlashWeight;
+			Ease(Drive, Power * (1.f - .55f * FMath::SmoothStep(.65f, 1.f, Progress)), Response * .55f);
+		}
+		else
+		{
+			if (bTravelling) EndDrive = Drive;
+			Ease(Drive, 0.f, Response * .75f);
+		}
+		bTravelling = bPush;
+		Ease(Brake, EndDrive, Response);
+		Ease(EndDrive, 0.f, Settle * .36f);
+		Ease(Dive, bMove && bDive ? FMath::SmoothStep(.12f, .68f, Progress) : 0.f, Response);
+		bVisible = Style.Strength > 0 && Air + Launch + Drive + Brake + Dive + Load + Landing > .005f;
+	}
+
+	void Apply(FCompactPose& Bones) const
+	{
+		// Manny faces mesh +Y. Convert component-axis deltas through each original parent
+		// before changing local rotation, so the child keeps the authored motion.
+		FCSPose<FCompactPose> Original;
+		Original.InitPose(Bones);
+		auto Bend = [&](FName Name, double X, double Y, double Z, double Height = 0.)
+		{
+			const auto B = FindBone(Bones, Name);
+			if (B.GetInt() == INDEX_NONE) return;
+			const auto Parent = Bones.GetParentBoneIndex(B);
+			if (Parent.GetInt() == INDEX_NONE) return;
+			const FQuat Q = Original.GetComponentSpaceTransform(Parent).GetRotation();
+			const FQuat Delta = FQuat::MakeFromRotationVector(FVector(X,Y,Z) * (PI / 180. * Style.Strength));
+			Bones[B].SetRotation((Q.Inverse() * Delta * Q * Bones[B].GetRotation()).GetNormalized());
+			if (Height != 0)
+				Bones[B].AddToTranslation(Q.UnrotateVector(FVector(0,0,Height * Style.Strength)));
+		};
+		const float Wave = FMath::Sin(AirTime * Style.HoverHz * 2.f * PI);
+		const float Lift = Air * (1.f - .55f * FMath::Abs(Forward));
+		const float Pitch = Air * Forward * Style.ForwardLean + Launch * Style.LaunchLean + Dive * Style.DiveLean
+			+ DriveX * (Drive * Style.DriveLean - Brake * Style.BrakeLean) - Load * Style.Windup + Landing * 18.f;
+		const float Roll = Air * Lateral * Style.Bank + DriveY * Drive * Style.DriveLean;
+		const float Twist = Handedness * (Drive * 17.f - Load * 11.f - Brake * 16.f);
+		const float Drop = Style.HipDrop * (.45f * Load + Drive * (.55f + .16f * Extension) + .35f * Brake) + Landing * Style.LandingDrop;
+		Bend(TEXT("pelvis"), 0, 0, 0, Wave * Lift * Style.HoverHeight - Drop);
+		Bend(TEXT("spine_01"), -.62 * Pitch, -.58 * Roll, .55 * Twist);
+		Bend(TEXT("spine_04"), -.38 * Pitch, -.42 * Roll, .45 * Twist);
+		Bend(TEXT("neck_01"), .68 * Pitch, .74 * Roll, -.63 * Twist);
+		for (int Side : {-1,1})
+		{
+			const bool Left = Side < 0;
+			const float Lead = Side * Handedness;
+			const float Knee = Lift * (Left ? Style.KneeLift + 5 * Wave : 6 - 4 * Wave);
+			const float Stride = Style.Stride * Drive * (DriveX * Lead) * (.60f + .36f * Extension);
+			const float Fold = 1.15f * Drop + 12.f * Load + 11.f * Landing;
+			Bend(Left ? TEXT("thigh_l") : TEXT("thigh_r"),
+				Knee + Stride + Fold - Style.LegTrail * (Air * Forward + .52f * Launch + Dive),
+				Side * (5 * Air + 6 * Drive) - DriveY * 18 * Drive, 0);
+			Bend(Left ? TEXT("calf_l") : TEXT("calf_r"),
+				-1.85 * Fold - .85 * Knee - 15 * Air - 12 * Dive - FMath::Max(0.f, Stride) * .6, 0, 0);
+			Bend(Left ? TEXT("foot_l") : TEXT("foot_r"), .85 * Fold - 16 * Air - 9 * Dive, 0, 0);
+			const float Spread = Air * (Style.ArmSpread + Side * 5 * Wave) + 10 * Dive + 9 * Brake;
+			Bend(Left ? TEXT("upperarm_l") : TEXT("upperarm_r"),
+				ArmFreedom * (Air * (-15 - 17 * Forward + Side * 6 * Wave) - Dive * 23
+				- Style.ArmSweep * Drive * (.50 + .50 * Lead + .20 * Extension) + Brake * 18),
+				ArmFreedom * (Side * Spread + Roll * .35), 0);
+			Bend(Left ? TEXT("lowerarm_l") : TEXT("lowerarm_r"), ArmFreedom * (9 * Air + 14 * Drive * (1 - Lead)), 0, 0);
+		}
+	}
+};
+
 struct FMageMannyAnimProxy : FAnimInstanceProxy
 {
 	explicit FMageMannyAnimProxy(UAnimInstance* Instance) : FAnimInstanceProxy(Instance) {}
@@ -60,6 +208,7 @@ struct FMageMannyAnimProxy : FAnimInstanceProxy
 	{
 		FAnimInstanceProxy::PreUpdate(Instance, DeltaSeconds);
 		const UMageMannyAnimation& Animation = *CastChecked<UMageMannyAnimation>(Instance);
+		Movement.Sample(Instance->TryGetPawnOwner(), DeltaSeconds);
 		Weight = 0.0f;
 		AuthoredWeight = 0.0f;
 		if (Animation.bAuthoredAim && Instance->GetWorld())
@@ -92,11 +241,13 @@ struct FMageMannyAnimProxy : FAnimInstanceProxy
 
 	virtual bool Evaluate_WithRoot(FPoseContext& Output, FAnimNode_Base* InRootNode) override
 	{
-		if (InRootNode != GetRootNode() || (Weight <= UE_SMALL_NUMBER && AuthoredWeight <= UE_SMALL_NUMBER))
+		if (InRootNode != GetRootNode() || (!Movement.bVisible && Weight <= UE_SMALL_NUMBER && AuthoredWeight <= UE_SMALL_NUMBER))
 		{
 			return false;
 		}
 		EvaluateAnimationNode_WithRoot(Output, InRootNode);
+		if (Movement.bVisible) Movement.Apply(Output.Pose);
+		if (Weight <= UE_SMALL_NUMBER && AuthoredWeight <= UE_SMALL_NUMBER) return true;
 		if (AuthoredWeight > UE_SMALL_NUMBER)
 		{
 			const FCompactPoseBoneIndex Spine = FindBone(Output.Pose, TEXT("spine_04"));
@@ -148,6 +299,7 @@ struct FMageMannyAnimProxy : FAnimInstanceProxy
 	FVector Side = FVector::RightVector;
 	float Weight = 0.0f;
 	float AuthoredWeight = 0.0f;
+	FMageMovementLayer Movement;
 	FMageHandPoseTuning Tuning;
 	bool bTwoHanded = false;
 };

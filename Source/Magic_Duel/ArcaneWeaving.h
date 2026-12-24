@@ -200,6 +200,11 @@ struct FSpellStroke
     UPROPERTY(EditAnywhere) float Seconds = .35f;
     UPROPERTY(EditAnywhere) float Rise = .04f;
     UPROPERTY(EditAnywhere) float Fall = .12f;
+    // Stable per-copy variation, lateral flutter in cm, and timing bias (positive eases out).
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0",ClampMax=".65")) float Scatter = 0;
+    UPROPERTY(EditAnywhere) float Flutter = 0;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0",ClampMax="1")) float Snap = 0;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0",ClampMax=".2")) float VelocityLag = 0;
     UPROPERTY(EditAnywhere) float Pulse = 0;
     UPROPERTY(EditAnywhere) bool MatchRadius = false;
 };
@@ -398,6 +403,21 @@ class UArcaneWeaving : public UActorComponent
     GENERATED_BODY()
   public:
     UArcaneWeaving();
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UNiagaraSystem> BodyLightning;
+    UPROPERTY(EditAnywhere, Category="Pyre|Charge") TObjectPtr<UNiagaraSystem> FlameBody;
+    UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UNiagaraSystem> AirBody;
+    UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UMaterialInterface> AirOverlay;
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UMaterialInterface> LightningOverlay;
+    UPROPERTY(EditAnywhere, Category="Air|Charge") FLinearColor AirInk = FLinearColor(.02f,.95f,.48f);
+    UPROPERTY(EditAnywhere, Category="Pyre|Charge") TObjectPtr<UMaterialInterface> FlameOverlay;
+    UPROPERTY(EditAnywhere, Category="Frost|Charge") TObjectPtr<UNiagaraSystem> FrostBody;
+    UPROPERTY(EditAnywhere, Category="Frost|Charge") TObjectPtr<UMaterialInterface> FrostOverlay;
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UNiagaraSystem> GroundLightning;
+    UPROPERTY(EditAnywhere, Category="Tempest|Inscription", meta=(ClampMin="0")) float TempestQuillFlow = 1.f;
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0.01")) float BoltScale = 1.f;
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="cm")) FVector2D BoltRadius = FVector2D(155, 355);
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="s")) FVector2D BoltInterval = FVector2D(.22, .49);
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0.05", ClampMax="2", Units="s")) float BoltLifetime = 1.4f;
     virtual void BeginPlay() override;
     virtual void TickComponent(float Dt, ELevelTick Type, FActorComponentTickFunction *Fn) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Props) const override;
@@ -509,6 +529,17 @@ class UArcaneWeaving : public UActorComponent
     FIntPoint BrushLast = FIntPoint::ZeroValue;
     UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> Auras;
     int32 AuraMask = 0;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> PreviousOverlay;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> ChargeOverlay;
+    struct FGroundBolt
+    {
+        TWeakObjectPtr<UNiagaraComponent> Component;
+        float Expires;
+    };
+    TArray<FGroundBolt> GroundBolts;
+    float NextBolt = 0;
+    FRandomStream BoltRandom;
+    void UpdateTempest(float Time);
     void HandleInput(float Dt);
     void Think();
     void SpawnBot();

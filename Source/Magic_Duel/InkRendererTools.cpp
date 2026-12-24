@@ -17,7 +17,10 @@ TArray<UMaterialInterface *> UInkRendererTools::InkSlots(UNiagaraSystem *System,
     TArray<UMaterialInterface *> Found;
     if (!System)
         return Found;
-    const bool Apply = !Replacements.IsEmpty() && System->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/"));
+    const bool Apply = !Replacements.IsEmpty() &&
+        (System->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")) ||
+         System->GetPathName() == TEXT("/Game/MyVFX/Air/NS_AirCharge.NS_AirCharge") ||
+         System->GetPathName() == TEXT("/Game/MyVFX/Frost/NS_FrostBody.NS_FrostBody"));
     auto Visit = [&](UMaterialInterface *M) -> UMaterialInterface * {
         if (!M)
             return nullptr;
@@ -116,6 +119,29 @@ bool UInkRendererTools::BorrowEmitter(UNiagaraSystem *Target, UNiagaraSystem *So
         return Copy.GetEmitterData() != nullptr;
     }
     return false;
+}
+
+bool UInkRendererTools::BakeInk(UNiagaraSystem *System)
+{
+    if (!System || !System->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")))
+        return false;
+    System->WaitForCompilationComplete(false, false);
+    System->Modify();
+    for (auto &H : System->GetEmitterHandles())
+    {
+        if (!H.GetIsEnabled() && H.GetEmitterData())
+        {
+            TArray<UNiagaraScript *> Scripts;
+            H.GetEmitterData()->GetScripts(Scripts, false, false);
+            for (auto *Script : Scripts)
+                if (Script)
+                    Script->InvalidateCompileResults(TEXT("Discard muted emitter bindings"));
+        }
+    }
+    System->RequestCompile(true);
+    System->WaitForCompilationComplete(true, false);
+    System->MarkPackageDirty();
+    return System->IsValid() && System->IsReadyToRun();
 }
 
 TArray<FString> UInkRendererTools::RetuneInk(UNiagaraSystem *System, float Density, float Lifetime,

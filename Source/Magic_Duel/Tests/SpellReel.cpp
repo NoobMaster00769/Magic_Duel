@@ -24,6 +24,8 @@
 #include "Settings/LevelEditorPlaySettings.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "UnrealClient.h"
+#include "Engine/GameViewportClient.h"
+#include "Misc/FileHelper.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpellReel, "MagicDuel.Art.SpellReel",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -39,7 +41,7 @@ bool FSpellReel::RunTest(const FString &Parameters)
     Request.bAllowOnlineSubsystem = false;
     GEditor->RequestPlaySession(Request);
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand(
-        [this, Index = 0, Frame = -2, Wait = 0.f, Deadline = FPlatformTime::Seconds() + 300]() mutable {
+        [this, Index = 0, Frame = -2, Shot = 0, Wait = 0.f, Deadline = FPlatformTime::Seconds() + 600]() mutable {
             if (FPlatformTime::Seconds() > Deadline)
             {
                 AddError(TEXT("Reel timeout"));
@@ -52,6 +54,40 @@ bool FSpellReel::RunTest(const FString &Parameters)
                 FScreenshotRequest::IsScreenshotRequested())
                 return false;
             auto *W = M->Weaving.Get();
+            const bool Film = FParse::Param(FCommandLine::Get(), TEXT("FilmCasts"));
+            const bool Movement = Film && FParse::Param(FCommandLine::Get(), TEXT("MovementReview"));
+            if (Film && Frame >= 0)
+            {
+                auto *Viewport = World->GetGameViewport()->Viewport;
+                TArray<FColor> Pixels;
+                const auto Size = Viewport->GetSizeXY();
+                const auto Path = FPaths::ProjectSavedDir() / (Movement ? TEXT("MotionReview") : TEXT("Reels")) / FString::Printf(TEXT("%02d_%04d.bgra"), Index+1, Shot++);
+                if (!Viewport->ReadPixels(Pixels) || Pixels.Num() != Size.X * Size.Y ||
+                    !FFileHelper::SaveArrayToFile(TArrayView<const uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()),
+                                                  Pixels.Num()*sizeof(FColor)), *Path))
+                {
+                    AddError(TEXT("Viewport capture failed"));
+                    return true;
+                }
+                if (Shot == 1)
+                    UE_LOG(LogTemp, Display, TEXT("Film %d %dx%d"), Index+1, Size.X, Size.Y);
+                if (Index == 16 && Shot >= 36 && Shot < 68)
+                    M->AddMovementInput(M->GetActorRightVector(), Shot < 52 ? .64f : -.64f);
+                if (Index == 24 && Shot == 33)
+                    W->Command(EWeaveCommand::Shard);
+                if (W->Now() < Wait)
+                    return false;
+                if (Index != 28 && !TestTrue(TEXT("Cast released"), W->Ends[Index] > W->Now()))
+                    return true;
+                UE_LOG(LogTemp, Display, TEXT("End film %d frames %d"), Index+1, Shot);
+                Shot = 0;
+                Frame = -1;
+                ++Index;
+                if (Index >= (Movement ? 29 : 28))
+                    return true;
+                Wait = W->Now() + .48f;
+                return false;
+            }
             if (W->Now() < Wait)
                 return false;
             using P = EWeavePhase;
@@ -91,11 +127,26 @@ bool FSpellReel::RunTest(const FString &Parameters)
             }
             if (Frame == -1)
             {
+                if (Movement)
+                {
+                    while (Index < 28 && Index != 3 && Index != 6 && Index != 7 &&
+                           Index != 16 && Index != 17 && Index != 23)
+                        ++Index;
+                }
                 W->ResetRound(true);
                 W->Other()->ResetRound(true);
                 W->Other()->Enter(P::Neutral);
                 W->Enter(P::Neutral);
                 W->Locked = true;
+                if (Movement && Index == 28)
+                {
+                    W->Command(EWeaveCommand::Dodge);
+                    if (!TestTrue(TEXT("Dodge started"), W->Phase == P::Dodging))
+                        return true;
+                    Frame = 0;
+                    Wait = W->Now() + 1.15f;
+                    return false;
+                }
                 const auto Id = static_cast<ETechnique>(Index);
                 const auto *Art = W->Art(Id);
                 if (!TestNotNull(TEXT("Artwork"), Art))
@@ -115,6 +166,9 @@ bool FSpellReel::RunTest(const FString &Parameters)
                 if (!TestTrue(TEXT("Startup"), W->Phase == P::Casting))
                     return true;
                 Wait = W->Until;
+                if (Film)
+                    Wait += Index == 16 ? (Movement ? 4.5f : 3.3f) : Movement && Index == 6 ? 2.1f : Index == 27 || Index == 14 ? 3.6f :
+                            Index == 22 || Index == 17 || Index == 24 || Index == 11 ? 2.25f : 1.45f;
                 Frame = 0;
                 return false;
             }

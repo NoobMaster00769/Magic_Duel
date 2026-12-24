@@ -117,6 +117,72 @@ bool UMageNiagaraAuthoring::CompileSystem(UNiagaraSystem* System)
 	System->MarkPackageDirty();
 	return System->IsValid() && System->IsReadyToRun();
 }
+
+FString UMageNiagaraAuthoring::PolishTempest(UNiagaraSystem* System, float BodyDensity, float BodyWidth,
+                                            float Brightness, float BeamWidth)
+{
+	if (!System || !System->GetPathName().StartsWith(TEXT("/Game/MyVFX/Tempest/")))
+		return TEXT("Invalid Tempest system");
+	const bool bBody = System->GetName() == TEXT("NS_BodyLightning");
+	FString Report;
+	System->Modify();
+	for (auto& Handle : System->GetEmitterHandles())
+	{
+		auto* Data = Handle.GetEmitterData();
+		if (!Data)
+			continue;
+		TArray<UNiagaraScript*> Scripts;
+		Data->GetScripts(Scripts, false, false);
+		TSet<UNiagaraScript*> Seen;
+		for (auto* Script : Scripts)
+		{
+			if (!Script || Seen.Contains(Script))
+				continue;
+			Seen.Add(Script);
+			auto& Store = Script->RapidIterationParameters;
+			TArray<FNiagaraVariable> Parameters;
+			Store.GetParameters(Parameters);
+			for (const auto& Parameter : Parameters)
+			{
+				const FString Name = Parameter.GetName().ToString();
+				float Factor = 1.f;
+				if (bBody && (Name.EndsWith(TEXT(".Spawn Count")) || Name.EndsWith(TEXT(".SpawnRate.SpawnRate"))))
+					Factor = BodyDensity;
+				else if (bBody && (Name.EndsWith(TEXT(".Particle Scale")) || Name.EndsWith(TEXT(".Max Particle Size"))))
+					Factor = BodyWidth;
+				else if (!bBody && Name.EndsWith(TEXT(".Beam Width")))
+					Factor = BeamWidth;
+				else if (Name.EndsWith(TEXT(".Scale RGB")) && (bBody || Handle.GetName().ToString().StartsWith(TEXT("LightningStrike"))))
+					Factor = Brightness;
+				if (Factor == 1.f)
+					continue;
+				Script->Modify();
+				if (Parameter.GetType() == FNiagaraTypeDefinition::GetFloatDef())
+				{
+					const float Old = Store.GetParameterValue<float>(Parameter);
+					Store.SetParameterValue(Old * Factor, Parameter);
+					Report += FString::Printf(TEXT("%s %.3f -> %.3f\n"), *Name, Old, Old * Factor);
+				}
+				else if (Parameter.GetType() == FNiagaraTypeDefinition::GetIntDef())
+				{
+					const int32 Old = Store.GetParameterValue<int32>(Parameter);
+					const int32 New = FMath::RoundToInt(Old * Factor);
+					Store.SetParameterValue(New, Parameter);
+					Report += FString::Printf(TEXT("%s %d -> %d\n"), *Name, Old, New);
+				}
+				else if (Parameter.GetType() == FNiagaraTypeDefinition::GetVec3Def())
+				{
+					const FVector3f Old = Store.GetParameterValue<FVector3f>(Parameter);
+					const FVector3f New = Old * Factor;
+					Store.SetParameterValue(New, Parameter);
+					Report += FString::Printf(TEXT("%s %s -> %s\n"), *Name, *Old.ToString(), *New.ToString());
+				}
+			}
+		}
+	}
+	System->MarkPackageDirty();
+	return Report;
+}
 #else
 UNiagaraSystem* UMageNiagaraAuthoring::MakeSystem(const FString&, const TArray<FString>&, const TArray<FString>&, const TArray<UMaterialInterface*>&) { return nullptr; }
 FString UMageNiagaraAuthoring::TuneLayer(UNiagaraSystem*, int32, const TMap<FString, FString>&, bool, bool) { return FString(); }

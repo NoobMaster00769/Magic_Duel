@@ -50,6 +50,8 @@ void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Si
             C->SetVisibility(false);
             if (Form)
                 C->SetupAttachment(Form->GetRootComponent());
+            else if (Moment == EInkMoment::Motion)
+                C->SetupAttachment(Mage()->GetRootComponent());
             C->RegisterComponent();
             auto &P = Playing.AddDefaulted_GetRef();
             P.Part = C;
@@ -71,6 +73,16 @@ void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Si
             {
                 P.Style.Tilt.Pitch -= Form->Index * 9;
                 P.Style.Size *= 1. - .065 * (Form->Index % 3);
+            }
+            if (S.Scatter > 0)
+            {
+                FRandomStream Seed(271 * int32(Spell) + 53 * i + int32(S.Bearing));
+                const float Spread = FMath::Clamp(S.Scatter, 0.f, .65f);
+                P.Style.Bearing += Seed.FRandRange(-18.f, 18.f) * Spread;
+                P.Style.Size *= 1 + Seed.FRandRange(-Spread, Spread);
+                P.Style.Spin *= 1 + Seed.FRandRange(-Spread, Spread);
+                P.Style.Tilt.Roll += Seed.FRandRange(-45.f, 45.f) * Spread;
+                P.Style.Revolution *= 1 + Seed.FRandRange(-Spread, Spread);
             }
             P.Fit = P.Style.Size / Extent;
             if (Extent.Z < .1)
@@ -102,7 +114,8 @@ void UArcaneWeaving::UpdateStrokes(bool Clear)
         }
         if (Age < 0)
             continue;
-        const float T = Age / S.Seconds;
+        const float Linear = Age / S.Seconds;
+        const float T = FMath::Lerp(Linear, 1.f - FMath::Cube(1.f - Linear), S.Snap);
         float Weight = FMath::SmoothStep(0.f, FMath::Max(.001f, S.Rise), Age) *
                        FMath::SmoothStep(0.f, FMath::Max(.001f, S.Fall), S.Seconds - Age);
         if (S.Pulse > 0)
@@ -121,9 +134,22 @@ void UArcaneWeaving::UpdateStrokes(bool Clear)
         }
         const FQuat Axis = Basis * FRotator(0, S.Bearing + S.Revolution * Age, 0).Quaternion();
         const FQuat R = Axis * (S.Tilt + S.Spin * Age).Quaternion();
-        const FVector Center = O + Axis.RotateVector(FMath::Lerp(S.From, S.To, T));
-        C->SetRelativeTransform(
-            FTransform(R, Center - R.RotateVector(C->GetStaticMesh()->GetBounds().Origin * Scale), Scale));
+        FVector Path = FMath::Lerp(S.From, S.To, T);
+        if (S.Flutter != 0)
+        {
+            const double FlutterPhase = Age * 12 + FMath::DegreesToRadians(S.Bearing);
+            Path.Y += S.Flutter * FMath::Sin(FlutterPhase);
+            Path.Z += S.Flutter * .72 * FMath::Sin(FlutterPhase * 1.61);
+        }
+        FVector Center = O + Axis.RotateVector(Path);
+        if (Ride && S.VelocityLag > 0)
+            Center -= (Mage()->GetVelocity() * S.VelocityLag).GetClampedToMaxSize(85.);
+        const FTransform Pose(R, Center - R.RotateVector(C->GetStaticMesh()->GetBounds().Origin * Scale), Scale);
+        // Remain attached through the movement step, including root motion and network correction.
+        if (Ride)
+            C->SetWorldTransform(Pose);
+        else
+            C->SetRelativeTransform(Pose);
         if (!C->IsVisible())
             C->SetVisibility(true);
     }

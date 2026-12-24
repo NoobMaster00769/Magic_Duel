@@ -1,0 +1,155 @@
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+#include "../ArcaneWeaving.h"
+#include "../MageCharacter.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/GameViewportClient.h"
+#include "Editor.h"
+#include "GameFramework/PlayerController.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
+#include "Materials/MaterialInterface.h"
+#include "PlayInEditorDataTypes.h"
+#include "Settings/LevelEditorPlaySettings.h"
+#include "Tests/AutomationEditorCommon.h"
+#include "UnrealClient.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempestCircleTest, "MagicDuel.Art.TempestCircle",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FTempestCircleTest::RunTest(const FString &)
+{
+    auto *Settings = DuplicateObject(GetDefault<ULevelEditorPlaySettings>(), GetTransientPackage());
+    Settings->SetPlayNetMode(PIE_Standalone);
+    Settings->SetPlayNumberOfClients(1);
+    FRequestPlaySessionParams Request;
+    Request.EditorPlaySettings = Settings;
+    Request.GlobalMapOverride = TEXT("/Game/Tests/L_MageSandbox");
+    Request.bAllowOnlineSubsystem = false;
+    GEditor->RequestPlaySession(Request);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand(
+        [this, Start = -1.f, Step = 0, Frame = 0, School = 1, Original = TWeakObjectPtr<UMaterialInterface>(),
+         Sites = TArray<FVector>(), Limit = FPlatformTime::Seconds()+100]() mutable
+        {
+            if (FPlatformTime::Seconds() > Limit)
+            {
+                AddError(TEXT("Tempest test timed out"));
+                return true;
+            }
+            UWorld *World = GEditor->PlayWorld;
+            auto *PC = World ? World->GetFirstPlayerController() : nullptr;
+            auto *M = PC ? Cast<AMageCharacter>(PC->GetPawn()) : nullptr;
+            if (!M || !M->GetAbilitySystemComponent() || World->GetTimeSeconds() < 1)
+                return false;
+            auto *W = M->Weaving.Get();
+            const bool Air = FParse::Param(FCommandLine::Get(), TEXT("FilmAir")) &&
+                             !(School == 1 && Frame > 0 && FParse::Param(FCommandLine::Get(), TEXT("FilmBoth")));
+            const bool Elements = Air || FParse::Param(FCommandLine::Get(), TEXT("FilmElements"));
+            if (Elements && School == 1)
+                School = Air ? 2 : 4;
+            auto *Body = Air ? W->AirBody.Get() : School == 4 ? W->FlameBody.Get() : School == 8 ? W->FrostBody.Get() : W->BodyLightning.Get();
+            auto *Overlay = School == 1 ? W->LightningOverlay.Get() : Air ? W->AirOverlay.Get()
+                                       : School == 4 ? W->FlameOverlay.Get() : W->FrostOverlay.Get();
+            auto Circle = Inscription::Example(School, 0, EFinish::None);
+            if (!Step)
+            {
+                Original = M->GetMesh()->GetOverlayMaterial();
+                if (!TestNotNull(TEXT("Body effect"), Body) || (Elements && !TestNotNull(TEXT("Overlay"), Overlay)) ||
+                    !TestNotNull(TEXT("Strike effect"), W->GroundLightning.Get()))
+                    return true;
+                Body->WaitForCompilationComplete(false, false);
+                W->GroundLightning->WaitForCompilationComplete(false, false);
+                W->Enter(EWeavePhase::Neutral);
+                W->BeginInk(W->Ink.Serial + 1);
+                Start = W->Now();
+                Step = 1;
+            }
+            const float Age = W->Now() - Start;
+            if (Step == 1 && Age < .65f)
+            {
+                Circle.SetNum(FMath::Clamp(2 + int(Age*35), 2, 23));
+                W->PreviewInk(W->Ink.Serial, Circle);
+            }
+            else if (Step == 1)
+            {
+                W->PreviewInk(W->Ink.Serial, Circle);
+                if (W->Ink.Schools == School)
+                    Step = 2;
+            }
+            else if (Step == 2 && Age >= 1.15f)
+            {
+                W->FinishInk(W->Ink.Serial, Circle);
+                TestTrue(TEXT("Sustained circle"), W->Ink.Sustained);
+                Step = 3;
+            }
+            else if (Step == 3 && Age >= (Elements ? 2.65f : 4.2f))
+            {
+                if (!Elements)
+                    TestTrue(TEXT("Distinct strike sites"), Sites.Num() >= 2);
+                W->Command(EWeaveCommand::Cancel);
+                Step = 4;
+            }
+            int Bodies = 0, Bolts = 0;
+            TInlineComponentArray<UNiagaraComponent*> FX(M);
+            for (auto *C : FX)
+            {
+                if (C->GetAsset() == Body && C->GetAttachParent() == M->GetMesh() && C->IsActive())
+                    ++Bodies;
+                if (C->GetAsset() == W->GroundLightning && C->IsActive())
+                {
+                    ++Bolts;
+                    Sites.AddUnique(C->GetComponentLocation());
+                }
+            }
+            if (Step == 2 && Age > .92f && Age < 1.1f)
+            {
+                TestEqual(TEXT("Body before releasing RMB"), Bodies, 1);
+                if (!Elements)
+                    TestTrue(TEXT("Bolt before releasing RMB"), !Sites.IsEmpty());
+            }
+            if (Step == 3 && Age > 1.25f)
+                TestEqual(TEXT("One body charge during sustain"), Bodies, 1);
+            if ((Step == 2 || Step == 3) && Age > .92f)
+                TestTrue(TEXT("Charge overlay"), M->GetMesh()->GetOverlayMaterial() == Overlay);
+            if (Step == 4 && Age > (Elements ? 2.8f : 4.35f))
+            {
+                TestEqual(TEXT("Clear effects on cancel"), Bodies + Bolts, 0);
+                TestTrue(TEXT("Restore outline"), M->GetMesh()->GetOverlayMaterial() == Original.Get());
+            }
+            TestTrue(TEXT("Bounded strikes"), Bolts <= 4);
+            if (Elements || FParse::Param(FCommandLine::Get(), TEXT("FilmTempest")))
+            {
+                auto *View = World->GetGameViewport()->Viewport;
+                TArray<FColor> Pixels;
+                const auto Path = FPaths::ProjectSavedDir() / (Air ? TEXT("AirReview") : Elements ? TEXT("ElementReview") : TEXT("TempestReview")) / FString::Printf(TEXT("%04d.bgra"), Frame++);
+                if (Frame == 1)
+                    UE_LOG(LogTemp,Display,TEXT("Tempest video %dx%d"),View->GetSizeXY().X,View->GetSizeXY().Y);
+                if (!View->ReadPixels(Pixels) || !FFileHelper::SaveArrayToFile(
+                    TArrayView<const uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()),Pixels.Num()*sizeof(FColor)),*Path))
+                {
+                    AddError(TEXT("Failed to capture Tempest"));
+                    return true;
+                }
+            }
+            if (Age < (Elements ? 3.1f : 4.65f))
+                return false;
+            TestEqual(TEXT("Recognized and cancelled"), Step, 4);
+            if (School == 2 && FParse::Param(FCommandLine::Get(), TEXT("FilmBoth")))
+            {
+                School = 1;
+                Step = 0;
+                return false;
+            }
+            if (School == 4)
+            {
+                School = 8;
+                Step = 0;
+                return false;
+            }
+            UE_LOG(LogTemp,Display,TEXT("Tempest sites %d frames %d"),Sites.Num(),Frame);
+            return true;
+        }));
+    ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+    return true;
+}
+#endif

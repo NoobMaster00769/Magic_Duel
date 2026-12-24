@@ -109,7 +109,7 @@ void AMageSandboxHUD::DrawHUD()
     if (W->Phase == EWeavePhase::Drawing)
     {
         FString S;
-        const TCHAR *SchoolNames[] = {TEXT("Tempest"), TEXT("Vector"), TEXT("Pyre"), TEXT("Frost")};
+        const TCHAR *SchoolNames[] = {TEXT("Tempest"), TEXT("Air"), TEXT("Pyre"), TEXT("Frost")};
         for (int i = 0; i < 4; i++)
             if (I.Schools & (1 << i))
                 S += FString(SchoolNames[i]) + TEXT(" ");
@@ -148,7 +148,7 @@ void AMageSandboxHUD::DrawHUD()
         Help = I.Sustained ? (I.Schools == I.First
                                   ? TEXT("RMB draw another shape or flick up / right / down / left    Q cancel")
                                   : TEXT("RMB flick left or right    Q cancel"))
-                           : TEXT("Circle Tempest    Triangle Vector    Square Pyre    Diamond Frost    Finish with a "
+                           : TEXT("Circle Tempest    Triangle Air    Square Pyre    Diamond Frost    Finish with a "
                                   "straight flick "
                                   "   Fusion left / right");
     else if (W->Phase == EWeavePhase::Ready)

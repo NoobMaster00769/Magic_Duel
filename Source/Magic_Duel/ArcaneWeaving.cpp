@@ -32,6 +32,26 @@ using Cmd = EWeaveCommand;
 
 UArcaneWeaving::UArcaneWeaving()
 {
+    static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Body(
+        TEXT("/Game/MyVFX/Tempest/NS_BodyLightning.NS_BodyLightning"));
+    static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> StrikeFX(
+        TEXT("/Game/MyVFX/Tempest/NS_StylizedLightning.NS_StylizedLightning"));
+    BodyLightning = Body.Get();
+    GroundLightning = StrikeFX.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Fire(TEXT("/Game/MyVFX/Flame/NS_FlameBody.NS_FlameBody"));
+    static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Ember(TEXT("/Game/MyVFX/Materials/M_OverlayFlames_Inst.M_OverlayFlames_Inst"));
+    static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Ice(TEXT("/Game/MyVFX/Frost/NS_FrostBody.NS_FrostBody"));
+    static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Rime(TEXT("/Game/MyVFX/Frost/MI_OverlayFrost.MI_OverlayFrost"));
+    static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Wind(TEXT("/Game/MyVFX/Air/NS_AirCharge.NS_AirCharge"));
+    static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Breeze(TEXT("/Game/MyVFX/Air/MI_AirChargeOverlay.MI_AirChargeOverlay"));
+    static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Lightning(TEXT("/Game/MyVFX/Tempest/MI_LightningOverlay.MI_LightningOverlay"));
+    AirBody = Wind.Get();
+    AirOverlay = Breeze.Get();
+    LightningOverlay = Lightning.Get();
+    FlameBody = Fire.Get();
+    FlameOverlay = Ember.Get();
+    FrostBody = Ice.Get();
+    FrostOverlay = Rime.Get();
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
     InkPlane = Plane.Object;
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Basalt(
@@ -147,13 +167,13 @@ FWeaveRules::FWeaveRules()
         .28f, 0, 0, 0, 6, 0);
     Add(Tech::FlashPropulsion, TEXT("Flash Propulsion"), 1, EWeaveForm::Dash, TEXT("Spell.Storm.ArcBolt"), 12, 4, .3f,
         .16f, .26f, 50, 135, 1750, .22f, 0);
-    Add(Tech::Repulse, TEXT("Repulse"), 2, EWeaveForm::Self, TEXT("Spell.Gravity.RepulseWave"), 10, 3, .35f, .26f, .36f,
+    Add(Tech::Repulse, TEXT("Pressure Burst"), 2, EWeaveForm::Self, TEXT("Spell.Gravity.RepulseWave"), 10, 3, .35f, .26f, .36f,
         55, 470, 1150, 0, 0);
-    Add(Tech::Grasp, TEXT("Grasp"), 2, EWeaveForm::Ground, TEXT("Spell.Gravity.SingularitySeed"), 14, 5, .45f, .39f,
+    Add(Tech::Grasp, TEXT("Vortex Snare"), 2, EWeaveForm::Ground, TEXT("Spell.Gravity.SingularitySeed"), 14, 5, .45f, .39f,
         .43f, 30, 395, 1800, 0, 1050);
-    Add(Tech::Ascension, TEXT("Ascension"), 2, EWeaveForm::Self, TEXT("Spell.Gravity.Orbit"), 12, 5, .32f, .18f, .2f, 0,
+    Add(Tech::Ascension, TEXT("Updraft"), 2, EWeaveForm::Self, TEXT("Spell.Gravity.Orbit"), 12, 5, .32f, .18f, .2f, 0,
         0, 780, 1.2f, 0);
-    Add(Tech::ImpactDrive, TEXT("Impact Drive"), 2, EWeaveForm::Dash, TEXT("Spell.Gravity.EventHorizon"), 18, 6, .42f,
+    Add(Tech::ImpactDrive, TEXT("Gale Drive"), 2, EWeaveForm::Dash, TEXT("Spell.Gravity.EventHorizon"), 18, 6, .42f,
         .3f, .48f, 115, 205, 1900, .39f, 630);
     Add(Tech::Fireball, TEXT("Fireball"), 4, EWeaveForm::Shot, TEXT("Spell.Echo.PulseRing"), 10, 2.5, .36f, .32f, .36f,
         105, 230, 1850, 0, 0);
@@ -305,6 +325,14 @@ void UArcaneWeaving::BeginPlay()
     for (int i = 0; i < Rules.Techniques.Num(); ++i)
         if ((int)Rules.Techniques[i].Id != i)
             Rules.Techniques[i] = Defaults->Rules.Techniques[i];
+    // Upgrade only legacy labels in saved presets, preserving custom names.
+    const TCHAR *OldNames[] = {TEXT("Repulse"), TEXT("Grasp"), TEXT("Ascension"), TEXT("Impact Drive")};
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(OldNames); ++Index)
+    {
+        const int32 Slot = int32(Tech::Repulse) + Index;
+        if (Rules.Techniques[Slot].Label == OldNames[Index])
+            Rules.Techniques[Slot].Label = Defaults->Rules.Techniques[Slot].Label;
+    }
     if (Settings)
         if (auto *Library = Settings->GetPresentationLibrary())
             for (auto &T : Rules.Techniques)

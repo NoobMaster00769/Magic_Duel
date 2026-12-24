@@ -12,6 +12,9 @@ class UInkRendererTools : public UBlueprintFunctionLibrary
     UFUNCTION(BlueprintCallable, Category = "Mage|Editor")
     static bool BorrowEmitter(UNiagaraSystem *Target, UNiagaraSystem *Source, FName Layer, FName Alias);
 
+    UFUNCTION(BlueprintCallable, Category = "Mage|Editor")
+    static bool BakeInk(class UNiagaraSystem *System);
+
     // Zero density inventories the existing emitter stack without changes.
     UFUNCTION(BlueprintCallable, Category = "Mage|Editor")
     static TArray<FString> RetuneInk(class UNiagaraSystem *System, float Density, float Lifetime,

@@ -2,6 +2,7 @@
 #include "MageCharacter.h"
 #include "MageSpellVfx.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/StaticMesh.h"
 #include "NiagaraComponent.h"
@@ -13,9 +14,38 @@
 namespace
 {
 const FTransform HiddenMark(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector);
+
+// A smooth partial loop can preview Tempest before the gameplay recognizer closes it.
+// Sharp corners and inconsistent turns keep the unbound quill until recognition.
+bool IsRoundPreview(const TArray<FIntPoint>& Points)
+{
+    if (Points.Num() < 9)
+        return false;
+    double Curvature = 0;
+    FVector2D Previous = FVector2D::ZeroVector;
+    for (int32 Index = 1; Index <= 6; ++Index)
+    {
+        const int32 A = (Index - 1) * (Points.Num() - 1) / 6;
+        const int32 B = Index * (Points.Num() - 1) / 6;
+        const FVector2D Direction = FVector2D(Points[B] - Points[A]).GetSafeNormal();
+        if (Direction.IsNearlyZero())
+            return false;
+        if (Index > 1)
+        {
+            const double Turn = FMath::Atan2(FVector2D::CrossProduct(Previous, Direction),
+                                             FVector2D::DotProduct(Previous, Direction));
+            if (FMath::Abs(Turn) > 1.25 || (Curvature != 0 && Turn * Curvature < -.04))
+                return false;
+            Curvature += Turn;
+        }
+        Previous = Direction;
+    }
+    return FMath::Abs(Curvature) > 1.0;
+}
 }
 void UArcaneWeaving::InitInk()
 {
+    BoltRandom.GenerateNewSeed();
     auto *M = Mage();
     if (!InkPlane)
         return;
@@ -59,6 +89,51 @@ void UArcaneWeaving::InitInk()
     Pool.Init(HiddenMark, 128);
     Brush->AddInstances(Pool, false, false, false);
 }
+// Only pure Tempest owns this layer. Fusion masks retain their authored paired aura.
+void UArcaneWeaving::UpdateTempest(float Time)
+{
+    for (int32 Index = GroundBolts.Num() - 1; Index >= 0; --Index)
+    {
+        auto &Bolt = GroundBolts[Index];
+        if (AuraMask != 1 || !Bolt.Component.IsValid() || Time >= Bolt.Expires)
+        {
+            if (auto *FX = Bolt.Component.Get())
+                FX->DestroyComponent();
+            GroundBolts.RemoveAtSwap(Index);
+        }
+    }
+    if (AuraMask != 1 || !GroundLightning || Time < NextBolt || GroundBolts.Num() >= 4)
+        return;
+
+    NextBolt = Time + FMath::Max(.1f, BoltRandom.FRandRange(BoltInterval.X, BoltInterval.Y));
+    auto *M = Mage();
+    const FVector Base = M->GetActorLocation();
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(TempestGround), false, M);
+    Query.AddIgnoredActor(Rival.Get());
+    for (int32 Try = 0; Try < 3; ++Try)
+    {
+        const float Angle = BoltRandom.FRandRange(0.f, 360.f);
+        const float Distance = FMath::Max(0.f, BoltRandom.FRandRange(BoltRadius.X, BoltRadius.Y));
+        const FVector Center = Base + FRotator(0, Angle, 0).Vector() * Distance;
+        FHitResult Floor;
+        if (!GetWorld()->LineTraceSingleByChannel(Floor, Center + FVector(0,0,60), Center - FVector(0,0,2400),
+                                                  ECC_Visibility, Query) || Floor.ImpactNormal.Z < .6)
+            continue;
+        // Keep the bolt at the sampled point even if the player dashes. Owner cleanup
+        // and a short lifetime also bound systems authored with infinite emitter loops.
+        auto *Bolt = NewObject<UNiagaraComponent>(M);
+        Bolt->SetAutoActivate(false);
+        Bolt->SetAsset(GroundLightning);
+        // NS_StylizedLightning travels down from its origin to local Z = -1000.
+        const FVector BoltOrigin = Floor.ImpactPoint + FVector::UpVector * (1000.f * BoltScale);
+        Bolt->SetWorldTransform(FTransform(FRotator(0, Angle, 0), BoltOrigin, FVector(BoltScale)));
+        Bolt->RegisterComponent();
+        Bolt->Activate();
+        GroundBolts.Add(FGroundBolt{Bolt, Time + FMath::Clamp(BoltLifetime, .05f, 2.f)});
+        break;
+    }
+}
+
 void UArcaneWeaving::PaintInk()
 {
     if (GetNetMode() == NM_DedicatedServer)
@@ -105,16 +180,32 @@ void UArcaneWeaving::PaintInk()
     if (Windup)
         Alpha = 1 - Focus;
     auto &I = Painted;
-    int Mask = Live ? I.Schools : Charge > Now() ? 1 : 0;
+    const int CastSchool = Windup ? Active().Schools : 0;
+    const bool BodyCast = CastSchool == 1 || CastSchool == 2 || CastSchool == 4 || CastSchool == 8;
+    const int Mask = Live ? I.Schools : BodyCast ? CastSchool : Charge > Now() ? 1 : 0;
     if (AuraMask != Mask)
     {
         for (auto A : Auras)
             if (IsValid(A))
                 A->DestroyComponent();
         Auras.Reset();
+        auto *Mesh = M->GetMesh();
+        if (ChargeOverlay && Mesh->GetOverlayMaterial() == ChargeOverlay)
+            Mesh->SetOverlayMaterial(PreviousOverlay);
+        PreviousOverlay = nullptr;
+        ChargeOverlay = Mask == 1 ? LightningOverlay.Get() : Mask == 2 ? AirOverlay.Get()
+                                  : Mask == 4 ? FlameOverlay.Get() : Mask == 8 ? FrostOverlay.Get() : nullptr;
+        if (ChargeOverlay && Mesh->GetSkeletalMeshAsset())
+        {
+            PreviousOverlay = Mesh->GetOverlayMaterial();
+            Mesh->SetOverlayMaterial(ChargeOverlay);
+        }
         AuraMask = Mask;
+        NextBolt = 0;
         LastAura = -10;
     }
+    if (Mask == 1 || !GroundBolts.IsEmpty())
+        UpdateTempest(Now());
     FVector Base = M->GetActorLocation();
     FLinearColor Mixed = FLinearColor::Black;
     if (Mask)
@@ -134,6 +225,17 @@ void UArcaneWeaving::PaintInk()
                 ++Parts;
                 if (Spawn && Auras.Num() < 4)
                 {
+                    auto *BodySystem = Mask == 1 ? BodyLightning.Get() : Mask == 2 ? AirBody.Get() : Mask == 4 ? FlameBody.Get()
+                                                  : Mask == 8 ? FrostBody.Get() : nullptr;
+                    if (BodySystem && M->GetMesh()->GetSkeletalMeshAsset())
+                    {
+                        // Niagara's skeletal mesh data interface resolves its attachment parent.
+                        if (auto *Body = UNiagaraFunctionLibrary::SpawnSystemAttached(
+                                BodySystem, M->GetMesh(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator,
+                                EAttachLocation::KeepRelativeOffset, true, true, ENCPoolMethod::None, false))
+                            Auras.Add(Body);
+                        continue;
+                    }
                     const auto *Pair = Rules.Styles.Find(Mask);
                     bool Override = Pair && !Pair->Aura.IsNull() && Mask != Bit;
                     if (Override && Parts > 1 && (!Artwork || !Artwork->Auras.Contains(Mask)))
@@ -219,8 +321,12 @@ void UArcaneWeaving::PaintInk()
     int Keep = 0;
     if (!BrushInk)
         return;
+    const bool ElectricQuill = SealMask == 1 || (!SealMask && Live && IsRoundPreview(I.Points));
     BrushInk->SetVectorParameterValue(
-        TEXT("Tint"), I.Schools ? FLinearColor::LerpUsingHSV(Rules.UnboundInk, Mixed, .26f) : Rules.UnboundInk);
+        TEXT("Tint"), SealMask == 2 ? AirInk : ElectricQuill ? Rules.Styles.FindRef(1).Ink
+                                    : I.Schools ? FLinearColor::LerpUsingHSV(Rules.UnboundInk, Mixed, .26f)
+                                                : Rules.UnboundInk);
+    BrushInk->SetScalarParameterValue(TEXT("ElectricFlow"), ElectricQuill ? TempestQuillFlow : 0.f);
     BrushInk->SetScalarParameterValue(TEXT("Visibility"), Alpha);
     TArray<FTransform, TInlineAllocator<4>> Marks;
     auto StrokeSegment = [&](V A, V B, double Width) {

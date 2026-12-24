@@ -21,4 +21,8 @@ public:
 		bool bLocalSpace, bool bVelocityAligned);
 	UFUNCTION(BlueprintCallable, Category="Mage|Editor")
 	static bool CompileSystem(UNiagaraSystem* System);
+#if WITH_EDITOR
+	UFUNCTION(BlueprintCallable, Category="Mage|Editor")
+	static FString PolishTempest(UNiagaraSystem* System, float BodyDensity, float BodyWidth, float Brightness, float BeamWidth);
+#endif
 };
