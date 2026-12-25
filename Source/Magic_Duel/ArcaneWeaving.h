@@ -416,7 +416,13 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY(EditAnywhere, Category="Tempest|Inscription", meta=(ClampMin="0")) float TempestQuillFlow = 1.f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0.01")) float BoltScale = 1.f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="cm")) FVector2D BoltRadius = FVector2D(155, 355);
-    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="s")) FVector2D BoltInterval = FVector2D(.22, .49);
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="s")) FVector2D BoltInterval = FVector2D(.84, 1.25);
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin=".1",Units="s")) float ReturnStrikeDelay = .19f;
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge") bool bShowDarkImpact = false;
+    UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax="12")) int32 ChargeWarmupFrames = 7;
+    UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax=".3")) float SealRebound = .14f;
+    UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax="3")) float SurgeStrength = 1.f;
+    UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin=".1",Units="s")) float SurgeSeconds = .48f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0.05", ClampMax="2", Units="s")) float BoltLifetime = 1.4f;
     virtual void BeginPlay() override;
     virtual void TickComponent(float Dt, ELevelTick Type, FActorComponentTickFunction *Fn) override;
@@ -530,7 +536,11 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> Auras;
     int32 AuraMask = 0;
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> PreviousOverlay;
-    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> ChargeOverlay;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ChargeOverlay;
+    float SurgeStart = 0.f;
+    float StrikeStart = -10.f;
+    bool FollowStrike = false;
+    float StrikeSide = 1.f;
     struct FGroundBolt
     {
         TWeakObjectPtr<UNiagaraComponent> Component;

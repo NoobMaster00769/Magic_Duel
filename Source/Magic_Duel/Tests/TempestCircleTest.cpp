@@ -10,6 +10,7 @@
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "PlayInEditorDataTypes.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "Tests/AutomationEditorCommon.h"
@@ -42,9 +43,10 @@ bool FTempestCircleTest::RunTest(const FString &)
             if (!M || !M->GetAbilitySystemComponent() || World->GetTimeSeconds() < 1)
                 return false;
             auto *W = M->Weaving.Get();
-            const bool Air = FParse::Param(FCommandLine::Get(), TEXT("FilmAir")) &&
-                             !(School == 1 && Frame > 0 && FParse::Param(FCommandLine::Get(), TEXT("FilmBoth")));
-            const bool Elements = Air || FParse::Param(FCommandLine::Get(), TEXT("FilmElements"));
+            const bool All = FParse::Param(FCommandLine::Get(), TEXT("FilmCharges"));
+            const bool Air = School == 2 || (FParse::Param(FCommandLine::Get(), TEXT("FilmAir")) &&
+                             !(School == 1 && Frame > 0 && FParse::Param(FCommandLine::Get(), TEXT("FilmBoth"))));
+            const bool Elements = Air || (All && (Frame == 0 || School != 1)) || FParse::Param(FCommandLine::Get(), TEXT("FilmElements"));
             if (Elements && School == 1)
                 School = Air ? 2 : 4;
             auto *Body = Air ? W->AirBody.Get() : School == 4 ? W->FlameBody.Get() : School == 8 ? W->FrostBody.Get() : W->BodyLightning.Get();
@@ -110,18 +112,21 @@ bool FTempestCircleTest::RunTest(const FString &)
             if (Step == 3 && Age > 1.25f)
                 TestEqual(TEXT("One body charge during sustain"), Bodies, 1);
             if ((Step == 2 || Step == 3) && Age > .92f)
-                TestTrue(TEXT("Charge overlay"), M->GetMesh()->GetOverlayMaterial() == Overlay);
+            {
+                auto *MID = Cast<UMaterialInstanceDynamic>(M->GetMesh()->GetOverlayMaterial());
+                TestTrue(TEXT("Charge overlay"), MID && MID->Parent == Overlay);
+            }
             if (Step == 4 && Age > (Elements ? 2.8f : 4.35f))
             {
                 TestEqual(TEXT("Clear effects on cancel"), Bodies + Bolts, 0);
                 TestTrue(TEXT("Restore outline"), M->GetMesh()->GetOverlayMaterial() == Original.Get());
             }
             TestTrue(TEXT("Bounded strikes"), Bolts <= 4);
-            if (Elements || FParse::Param(FCommandLine::Get(), TEXT("FilmTempest")))
+            if (All || Elements || FParse::Param(FCommandLine::Get(), TEXT("FilmTempest")))
             {
                 auto *View = World->GetGameViewport()->Viewport;
                 TArray<FColor> Pixels;
-                const auto Path = FPaths::ProjectSavedDir() / (Air ? TEXT("AirReview") : Elements ? TEXT("ElementReview") : TEXT("TempestReview")) / FString::Printf(TEXT("%04d.bgra"), Frame++);
+                const auto Path = FPaths::ProjectSavedDir() / (All ? TEXT("ChargeReview") : Air ? TEXT("AirReview") : Elements ? TEXT("ElementReview") : TEXT("TempestReview")) / FString::Printf(TEXT("%04d.bgra"), Frame++);
                 if (Frame == 1)
                     UE_LOG(LogTemp,Display,TEXT("Tempest video %dx%d"),View->GetSizeXY().X,View->GetSizeXY().Y);
                 if (!View->ReadPixels(Pixels) || !FFileHelper::SaveArrayToFile(
@@ -134,7 +139,13 @@ bool FTempestCircleTest::RunTest(const FString &)
             if (Age < (Elements ? 3.1f : 4.65f))
                 return false;
             TestEqual(TEXT("Recognized and cancelled"), Step, 4);
-            if (School == 2 && FParse::Param(FCommandLine::Get(), TEXT("FilmBoth")))
+            if (School == 8 && All)
+            {
+                School = 2;
+                Step = 0;
+                return false;
+            }
+            if (School == 2 && (All || FParse::Param(FCommandLine::Get(), TEXT("FilmBoth"))))
             {
                 School = 1;
                 Step = 0;

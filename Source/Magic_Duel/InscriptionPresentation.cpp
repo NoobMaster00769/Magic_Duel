@@ -9,6 +9,8 @@
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Camera/PlayerCameraManager.h"
 #include "TimerManager.h"
 
 namespace
@@ -105,15 +107,24 @@ void UArcaneWeaving::UpdateTempest(float Time)
     if (AuraMask != 1 || !GroundLightning || Time < NextBolt || GroundBolts.Num() >= 4)
         return;
 
-    NextBolt = Time + FMath::Max(.1f, BoltRandom.FRandRange(BoltInterval.X, BoltInterval.Y));
+    NextBolt = Time + .15f;
     auto *M = Mage();
     const FVector Base = M->GetActorLocation();
+    const auto *Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+    const FRotator View = Camera ? Camera->GetCameraRotation() : M->GetActorRotation();
+    const float ViewYaw = View.Yaw;
     FCollisionQueryParams Query(SCENE_QUERY_STAT(TempestGround), false, M);
     Query.AddIgnoredActor(Rival.Get());
     for (int32 Try = 0; Try < 3; ++Try)
     {
-        const float Angle = BoltRandom.FRandRange(0.f, 360.f);
-        const float Distance = FMath::Max(0.f, BoltRandom.FRandRange(BoltRadius.X, BoltRadius.Y));
+        // Keep strikes on the far side of the mage, clear of the shoulder camera.
+        // The seal occupies the inner lane on the right of the character.
+        const bool SealSide = StrikeSide > 0;
+        const float Angle = ViewYaw + StrikeSide * (SealSide ? BoltRandom.FRandRange(60.f, 78.f)
+                                                             : BoltRandom.FRandRange(34.f, 66.f));
+        const float Radius = FMath::Lerp(float(BoltRadius.X), float(BoltRadius.Y),
+                                        SealSide ? BoltRandom.FRandRange(.61f, 1.f) : BoltRandom.FRandRange(0.f, .55f));
+        const float Distance = FMath::Max(0.f, Radius);
         const FVector Center = Base + FRotator(0, Angle, 0).Vector() * Distance;
         FHitResult Floor;
         if (!GetWorld()->LineTraceSingleByChannel(Floor, Center + FVector(0,0,60), Center - FVector(0,0,2400),
@@ -124,12 +135,19 @@ void UArcaneWeaving::UpdateTempest(float Time)
         auto *Bolt = NewObject<UNiagaraComponent>(M);
         Bolt->SetAutoActivate(false);
         Bolt->SetAsset(GroundLightning);
+        if (!bShowDarkImpact)
+            Bolt->SetEmitterEnable(TEXT("ImpactFlareDark"), false);
         // NS_StylizedLightning travels down from its origin to local Z = -1000.
         const FVector BoltOrigin = Floor.ImpactPoint + FVector::UpVector * (1000.f * BoltScale);
         Bolt->SetWorldTransform(FTransform(FRotator(0, Angle, 0), BoltOrigin, FVector(BoltScale)));
         Bolt->RegisterComponent();
         Bolt->Activate();
         GroundBolts.Add(FGroundBolt{Bolt, Time + FMath::Clamp(BoltLifetime, .05f, 2.f)});
+        StrikeStart = Time;
+        StrikeSide *= -1.f;
+        FollowStrike = !FollowStrike;
+        NextBolt = Time + (FollowStrike ? FMath::Max(.1f, ReturnStrikeDelay)
+                                        : FMath::Max(.1f, BoltRandom.FRandRange(BoltInterval.X, BoltInterval.Y)));
         break;
     }
 }
@@ -193,19 +211,34 @@ void UArcaneWeaving::PaintInk()
         if (ChargeOverlay && Mesh->GetOverlayMaterial() == ChargeOverlay)
             Mesh->SetOverlayMaterial(PreviousOverlay);
         PreviousOverlay = nullptr;
-        ChargeOverlay = Mask == 1 ? LightningOverlay.Get() : Mask == 2 ? AirOverlay.Get()
+        auto *Overlay = Mask == 1 ? LightningOverlay.Get() : Mask == 2 ? AirOverlay.Get()
                                   : Mask == 4 ? FlameOverlay.Get() : Mask == 8 ? FrostOverlay.Get() : nullptr;
+        ChargeOverlay = Overlay ? UMaterialInstanceDynamic::Create(Overlay, this) : nullptr;
         if (ChargeOverlay && Mesh->GetSkeletalMeshAsset())
         {
+            if (Mask == 2 || Mask == 8)
+                ChargeOverlay->SetScalarParameterValue(TEXT("PatternSeed"), BoltRandom.FRandRange(0.f, 71.f));
             PreviousOverlay = Mesh->GetOverlayMaterial();
             Mesh->SetOverlayMaterial(ChargeOverlay);
         }
         AuraMask = Mask;
+        SurgeStart = Now();
+        StrikeStart = -10.f;
+        FollowStrike = false;
+        StrikeSide = -1.f;
         NextBolt = 0;
         LastAura = -10;
     }
     if (Mask == 1 || !GroundBolts.IsEmpty())
         UpdateTempest(Now());
+    if (ChargeOverlay)
+    {
+        const float Progress = FMath::Clamp((Now() - SurgeStart) / FMath::Max(.1f, SurgeSeconds), 0.f, 1.f);
+        const float Recoil = Mask == 1 ? 1.f - FMath::SmoothStep(0.f, .16f, Now() - StrikeStart) : 0.f;
+        ChargeOverlay->SetScalarParameterValue(TEXT("ChargePhase"), Progress);
+        ChargeOverlay->SetScalarParameterValue(TEXT("ChargePower"), SurgeStrength);
+        ChargeOverlay->SetScalarParameterValue(TEXT("ReturnFlash"), Recoil * .56f);
+    }
     FVector Base = M->GetActorLocation();
     FLinearColor Mixed = FLinearColor::Black;
     if (Mask)
@@ -233,7 +266,12 @@ void UArcaneWeaving::PaintInk()
                         if (auto *Body = UNiagaraFunctionLibrary::SpawnSystemAttached(
                                 BodySystem, M->GetMesh(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator,
                                 EAttachLocation::KeepRelativeOffset, true, true, ENCPoolMethod::None, false))
+                        {
+                            // Start the continuous body emitter with particles already in flight.
+                            if (ChargeWarmupFrames > 0 && Now() - SurgeStart < .1f)
+                                Body->AdvanceSimulation(FMath::Min(ChargeWarmupFrames, 12), 1.f / 60.f);
                             Auras.Add(Body);
+                        }
                         continue;
                     }
                     const auto *Pair = Rules.Styles.Find(Mask);
@@ -296,6 +334,12 @@ void UArcaneWeaving::PaintInk()
             (Time - SealStart) / FMath::Max(.01f, Pair ? Style->MergeSeconds : Rules.SealBloomSeconds), 0.f, 1.f);
         float Pulse = FMath::Square(1 - T);
         float Kick = FMath::Sin(T * PI) * Style->BloomKick;
+        if (!Pair && ChargeOverlay)
+        {
+            const float Age = Time - SurgeStart;
+            const float Snap = FMath::SmoothStep(.035f, .115f, Age);
+            Kick += SealRebound * (2.f * Snap - 1.f) * (1.f - FMath::SmoothStep(.115f, .29f, Age));
+        }
         double Size = Span * .01 * (1 - .8 * Focus) * Rules.SealSize * (1 - .28 * Pulse + Kick + .10 * (1 - Alpha));
         const FQuat Face = FQuat(I.Facing.Vector(), FMath::DegreesToRadians(Style->EntryDegrees * (Pulse - Focus))) *
                            FRotationMatrix::MakeFromXY(-X, -Y).ToQuat();
