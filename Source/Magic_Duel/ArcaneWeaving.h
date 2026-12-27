@@ -407,11 +407,15 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY(EditAnywhere, Category="Pyre|Charge") TObjectPtr<UNiagaraSystem> FlameBody;
     UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UNiagaraSystem> AirBody;
     UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UMaterialInterface> AirOverlay;
+    UPROPERTY(EditAnywhere, Category="Air|Charge") TSoftObjectPtr<UNiagaraSystem> AirRibbons =
+        TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(TEXT("/Game/MyVFX/Air/NS_WindRibbons.NS_WindRibbons")));
     UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UMaterialInterface> LightningOverlay;
     UPROPERTY(EditAnywhere, Category="Air|Charge") FLinearColor AirInk = FLinearColor(.02f,.95f,.48f);
     UPROPERTY(EditAnywhere, Category="Pyre|Charge") TObjectPtr<UMaterialInterface> FlameOverlay;
     UPROPERTY(EditAnywhere, Category="Frost|Charge") TObjectPtr<UNiagaraSystem> FrostBody;
     UPROPERTY(EditAnywhere, Category="Frost|Charge") TObjectPtr<UMaterialInterface> FrostOverlay;
+    UPROPERTY(EditAnywhere, Category="Frost|Charge") TSoftObjectPtr<UNiagaraSystem> FrostRibbons =
+        TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(TEXT("/Game/MyVFX/Frost/NS_FrostRibbons.NS_FrostRibbons")));
     UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UNiagaraSystem> GroundLightning;
     UPROPERTY(EditAnywhere, Category="Tempest|Inscription", meta=(ClampMin="0")) float TempestQuillFlow = 1.f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0.01")) float BoltScale = 1.f;
@@ -534,6 +538,9 @@ class UArcaneWeaving : public UActorComponent
     int32 BrushCount = 0, BrushTail = -1, BrushSerial = -1;
     FIntPoint BrushLast = FIntPoint::ZeroValue;
     UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> Auras;
+    UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmRibbons;
+    UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmWind;
+
     int32 AuraMask = 0;
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> PreviousOverlay;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ChargeOverlay;

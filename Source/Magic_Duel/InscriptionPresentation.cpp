@@ -48,6 +48,10 @@ bool IsRoundPreview(const TArray<FIntPoint>& Points)
 void UArcaneWeaving::InitInk()
 {
     BoltRandom.GenerateNewSeed();
+    if (!AirRibbons.IsNull())
+        WarmWind = AirRibbons.LoadSynchronous();
+    if (!FrostRibbons.IsNull())
+        WarmRibbons = FrostRibbons.LoadSynchronous();
     auto *M = Mage();
     if (!InkPlane)
         return;
@@ -271,6 +275,14 @@ void UArcaneWeaving::PaintInk()
                             if (ChargeWarmupFrames > 0 && Now() - SurgeStart < .1f)
                                 Body->AdvanceSimulation(FMath::Min(ChargeWarmupFrames, 12), 1.f / 60.f);
                             Auras.Add(Body);
+                            auto *Wake = Mask == 8 ? WarmRibbons.Get() : Mask == 2 ? WarmWind.Get() : nullptr;
+                            if (Wake)
+                            {
+                                if (auto *Trails = UNiagaraFunctionLibrary::SpawnSystemAttached(
+                                        Wake, M->GetMesh(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator,
+                                        EAttachLocation::KeepRelativeOffset, true, true, ENCPoolMethod::None, false))
+                                    Auras.Add(Trails);
+                            }
                         }
                         continue;
                     }

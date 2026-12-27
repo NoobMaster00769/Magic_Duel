@@ -5,10 +5,13 @@
 #include "Engine/GameViewportClient.h"
 #include "Editor.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
+#include "NiagaraSystemInstanceController.h"
+#include "NiagaraEmitterInstance.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "PlayInEditorDataTypes.h"
@@ -29,7 +32,7 @@ bool FTempestCircleTest::RunTest(const FString &)
     Request.bAllowOnlineSubsystem = false;
     GEditor->RequestPlaySession(Request);
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand(
-        [this, Start = -1.f, Step = 0, Frame = 0, School = 1, Original = TWeakObjectPtr<UMaterialInterface>(),
+        [this, Start = -1.f, Step = 0, Frame = 0, School = 1, CheckedTrails = false, Original = TWeakObjectPtr<UMaterialInterface>(),
          Sites = TArray<FVector>(), Limit = FPlatformTime::Seconds()+100]() mutable
         {
             if (FPlatformTime::Seconds() > Limit)
@@ -43,10 +46,13 @@ bool FTempestCircleTest::RunTest(const FString &)
             if (!M || !M->GetAbilitySystemComponent() || World->GetTimeSeconds() < 1)
                 return false;
             auto *W = M->Weaving.Get();
+            const bool FrostOnly = FParse::Param(FCommandLine::Get(), TEXT("FilmFrost"));
+            if (FrostOnly)
+                School = 8;
             const bool All = FParse::Param(FCommandLine::Get(), TEXT("FilmCharges"));
             const bool Air = School == 2 || (FParse::Param(FCommandLine::Get(), TEXT("FilmAir")) &&
                              !(School == 1 && Frame > 0 && FParse::Param(FCommandLine::Get(), TEXT("FilmBoth"))));
-            const bool Elements = Air || (All && (Frame == 0 || School != 1)) || FParse::Param(FCommandLine::Get(), TEXT("FilmElements"));
+            const bool Elements = FrostOnly || Air || (All && (Frame == 0 || School != 1)) || FParse::Param(FCommandLine::Get(), TEXT("FilmElements"));
             if (Elements && School == 1)
                 School = Air ? 2 : 4;
             auto *Body = Air ? W->AirBody.Get() : School == 4 ? W->FlameBody.Get() : School == 8 ? W->FrostBody.Get() : W->BodyLightning.Get();
@@ -67,6 +73,17 @@ bool FTempestCircleTest::RunTest(const FString &)
                 Step = 1;
             }
             const float Age = W->Now() - Start;
+            if ((FrostOnly || Air) && FParse::Param(FCommandLine::Get(), TEXT("IceClose")))
+            {
+                if (auto *Arm = M->FindComponentByClass<USpringArmComponent>())
+                {
+                    Arm->bUsePawnControlRotation = false;
+                    Arm->TargetArmLength = 221.f;
+                    Arm->SocketOffset = FVector::ZeroVector;
+                    Arm->TargetOffset = FVector(0,0,6);
+                    Arm->SetRelativeRotation(FRotator(-9,-106,0));
+                }
+            }
             if (Step == 1 && Age < .65f)
             {
                 Circle.SetNum(FMath::Clamp(2 + int(Age*35), 2, 23));
@@ -91,10 +108,39 @@ bool FTempestCircleTest::RunTest(const FString &)
                 W->Command(EWeaveCommand::Cancel);
                 Step = 4;
             }
-            int Bodies = 0, Bolts = 0;
+            int Bodies = 0, Bolts = 0, Trails = 0;
             TInlineComponentArray<UNiagaraComponent*> FX(M);
             for (auto *C : FX)
             {
+                if ((FrostOnly || Air) && C->GetAsset() && C->GetAsset() == (Air ? W->AirRibbons.Get() : W->FrostRibbons.Get()) &&
+                    C->GetAttachParent() == M->GetMesh() && C->IsActive())
+                {
+                    ++Trails;
+                    if (Step == 3 && Age >= 1.8f && !CheckedTrails)
+                    {
+                        CheckedTrails = true;
+                        auto Controller = C->GetSystemInstanceController();
+                        if (Controller)
+                            Controller->WaitForConcurrentTickAndFinalize(false);
+                        auto *Instance = Controller ? Controller->GetSystemInstance_Unsafe() : nullptr;
+                        bool HasPoints = false;
+                        if (Instance)
+                        {
+                            for (auto &Emitter : Instance->GetEmitters())
+                            {
+                                const auto Width = FNiagaraDataSetAccessor<float>::CreateReader(
+                                    Emitter->GetParticleData(), TEXT("RibbonWidth"));
+                                if (Emitter->GetNumParticles() > 1 && Width.GetSafe(0, 0.f) > 0.f)
+                                {
+                                    UE_LOG(LogTemp, Display, TEXT("Charge ribbon points %d width %.1f"),
+                                           Emitter->GetNumParticles(), Width.GetSafe(0, 0.f));
+                                    HasPoints = true;
+                                }
+                            }
+                        }
+                        TestTrue(TEXT("Charge ribbon points with width"), HasPoints);
+                    }
+                }
                 if (C->GetAsset() == Body && C->GetAttachParent() == M->GetMesh() && C->IsActive())
                     ++Bodies;
                 if (C->GetAsset() == W->GroundLightning && C->IsActive())
@@ -106,6 +152,8 @@ bool FTempestCircleTest::RunTest(const FString &)
             if (Step == 2 && Age > .92f && Age < 1.1f)
             {
                 TestEqual(TEXT("Body before releasing RMB"), Bodies, 1);
+                if (FrostOnly || Air)
+                    TestEqual(TEXT("Charge trails attached"), Trails, 1);
                 if (!Elements)
                     TestTrue(TEXT("Bolt before releasing RMB"), !Sites.IsEmpty());
             }
@@ -118,7 +166,7 @@ bool FTempestCircleTest::RunTest(const FString &)
             }
             if (Step == 4 && Age > (Elements ? 2.8f : 4.35f))
             {
-                TestEqual(TEXT("Clear effects on cancel"), Bodies + Bolts, 0);
+                TestEqual(TEXT("Clear effects on cancel"), Bodies + Bolts + Trails, 0);
                 TestTrue(TEXT("Restore outline"), M->GetMesh()->GetOverlayMaterial() == Original.Get());
             }
             TestTrue(TEXT("Bounded strikes"), Bolts <= 4);
@@ -126,7 +174,7 @@ bool FTempestCircleTest::RunTest(const FString &)
             {
                 auto *View = World->GetGameViewport()->Viewport;
                 TArray<FColor> Pixels;
-                const auto Path = FPaths::ProjectSavedDir() / (All ? TEXT("ChargeReview") : Air ? TEXT("AirReview") : Elements ? TEXT("ElementReview") : TEXT("TempestReview")) / FString::Printf(TEXT("%04d.bgra"), Frame++);
+                const auto Path = FPaths::ProjectSavedDir() / (FrostOnly ? TEXT("FrostLook") : All ? TEXT("ChargeReview") : Air ? TEXT("WindLook") : Elements ? TEXT("ElementReview") : TEXT("TempestReview")) / FString::Printf(TEXT("%04d.bgra"), Frame++);
                 if (Frame == 1)
                     UE_LOG(LogTemp,Display,TEXT("Tempest video %dx%d"),View->GetSizeXY().X,View->GetSizeXY().Y);
                 if (!View->ReadPixels(Pixels) || !FFileHelper::SaveArrayToFile(
@@ -138,6 +186,8 @@ bool FTempestCircleTest::RunTest(const FString &)
             }
             if (Age < (Elements ? 3.1f : 4.65f))
                 return false;
+            if (FrostOnly || Air)
+                TestTrue(TEXT("Checked ribbon simulation"), CheckedTrails);
             TestEqual(TEXT("Recognized and cancelled"), Step, 4);
             if (School == 8 && All)
             {
