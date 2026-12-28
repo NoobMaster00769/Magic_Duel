@@ -52,6 +52,8 @@ void UArcaneWeaving::InitInk()
     {
         const auto& Look = Entry.Value;
         FusionAssets.AddUnique(Look.Skin.LoadSynchronous());
+        if (!Look.WindSheets.IsNull())
+            FusionAssets.AddUnique(Look.WindSheets.LoadSynchronous());
         for (auto* L : {&Look.First, &Look.Second, &Look.Contact})
         {
             FusionAssets.AddUnique(L->System.LoadSynchronous());
@@ -62,6 +64,8 @@ void UArcaneWeaving::InitInk()
         WarmOverflow = PyreOverflow.LoadSynchronous();
     if (!FunnelMaterial.IsNull())
         WarmFunnel = FunnelMaterial.LoadSynchronous();
+    if (!WindScatter.IsNull())
+        WarmScatter = WindScatter.LoadSynchronous();
     if (!AirRibbons.IsNull())
         WarmWind = AirRibbons.LoadSynchronous();
     if (!FrostRibbons.IsNull())
@@ -109,20 +113,21 @@ void UArcaneWeaving::InitInk()
     Pool.Init(HiddenMark, 128);
     Brush->AddInstances(Pool, false, false, false);
 }
-// Only pure Tempest owns this layer. Fusion masks retain their authored paired aura.
+// Tempest owns ground discharges for as long as its bit is present.
 void UArcaneWeaving::UpdateTempest(float Time)
 {
+    const bool Storm = (AuraMask & 1) != 0;
     for (int32 Index = GroundBolts.Num() - 1; Index >= 0; --Index)
     {
         auto &Bolt = GroundBolts[Index];
-        if (AuraMask != 1 || !Bolt.Component.IsValid() || Time >= Bolt.Expires)
+        if (!Storm || !Bolt.Component.IsValid() || Time >= Bolt.Expires)
         {
             if (auto *FX = Bolt.Component.Get())
                 FX->DestroyComponent();
             GroundBolts.RemoveAtSwap(Index);
         }
     }
-    if (AuraMask != 1 || !GroundLightning || Time < NextBolt || GroundBolts.Num() >= 4)
+    if (!Storm || ReleaseFusion >= 0.f || !GroundLightning || Time < NextBolt || GroundBolts.Num() >= 4)
         return;
 
     NextBolt = Time + .15f;
@@ -244,10 +249,11 @@ void UArcaneWeaving::PaintInk()
             if (IsValid(Layer))
                 Layer->DestroyComponent();
         FunnelLayers.Reset();
-        if (Mask == 2 && WarmFunnel && FunnelMesh)
+        auto* Wind = Fusion ? Fusion->WindSheets.Get() : Mask == 2 ? WarmFunnel.Get() : nullptr;
+        if (Wind && FunnelMesh)
         {
-            // Two depths of rising wind and a shallow foot swirl. Mesh dimensions are 100 cm.
-            for (int32 Index = 0; Index < 3; ++Index)
+            // Preserve the authored strip IDs. The old ground plane occupied slot 2.
+            for (int32 Index : {0, 1, 3})
             {
                 auto *Layer = NewObject<UStaticMeshComponent>(M);
                 Layer->SetupAttachment(M->GetRootComponent());
@@ -257,20 +263,32 @@ void UArcaneWeaving::PaintInk()
                 Layer->SetCanEverAffectNavigation(false);
                 Layer->SetCastShadow(false);
                 Layer->SetVisibleInRayTracing(false);
-                const float Height = Index == 2 ? 2.f : FunnelHeight * (Index ? .84f : 1.f);
-                const float Radius = Index == 2 ? FootSwirlRadius : FunnelRadius * (Index ? .74f : 1.f);
+                const float Height = FunnelHeight * (Index == 1 ? .88f : 1.f);
+                const float Radius = FunnelRadius * (Index == 1 ? .83f : 1.f);
                 Layer->SetRelativeLocation(FVector(0, 0, Height * .5f + 2.f - M->GetSimpleCollisionHalfHeight()));
                 Layer->SetRelativeScale3D(FVector(Radius / 50.f, Radius / 50.f, Height / 100.f));
-                Layer->SetBoundsScale(1.4f);
-                Layer->SetMaterial(0, WarmFunnel);
+                Layer->SetBoundsScale(2.f);
+                Layer->SetMaterial(0, Wind);
                 Layer->RegisterComponent();
                 if (auto *Mat = Layer->CreateDynamicMaterialInstance(0))
                 {
+                    if (Fusion)
+                        FusionParticles.Add(Mat);
                     Mat->SetScalarParameterValue(TEXT("Inner"), Index);
+                    Mat->SetScalarParameterValue(TEXT("Span"), Radius);
+                    Mat->SetScalarParameterValue(TEXT("Rise"), Height);
+                    Mat->SetScalarParameterValue(TEXT("GustSeed"), BoltRandom.FRandRange(0.f, 6.28f));
                     Mat->SetScalarParameterValue(TEXT("Birth"), GetWorld()->GetTimeSeconds());
                 }
                 FunnelLayers.Add(Layer);
             }
+        }
+        if ((Mask == 2 || (Fusion && (Mask & 2))) && WarmScatter)
+        {
+            if (auto* Scatter = UNiagaraFunctionLibrary::SpawnSystemAttached(
+                    WarmScatter, M->GetRootComponent(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator,
+                    EAttachLocation::KeepRelativeOffset, true, true, ENCPoolMethod::None, false))
+                Auras.Add(Scatter);
         }
         auto *Mesh = M->GetMesh();
         if (ChargeOverlay && Mesh->GetOverlayMaterial() == ChargeOverlay)
@@ -309,20 +327,22 @@ void UArcaneWeaving::PaintInk()
         }
         AuraMask = Mask;
         SurgeStart = Now();
-        StrikeStart = -10.f;
-        FollowStrike = false;
-        StrikeSide = -1.f;
-        NextBolt = 0;
+        if (!(Mask & 1))
+        {
+            StrikeStart = -10.f;
+            FollowStrike = false;
+            StrikeSide = -1.f;
+            NextBolt = 0;
+        }
         LastAura = -10;
     }
-    if (Mask == 2 && FunnelLayers.IsValidIndex(2))
-        FunnelLayers[2]->SetVisibility(M->GetCharacterMovement()->IsMovingOnGround());
-    if (Mask == 1 || !GroundBolts.IsEmpty())
+    if ((Mask & 1) || !GroundBolts.IsEmpty())
         UpdateTempest(Now());
     if (Fusion && ChargeOverlay)
     {
         const float Rise = FMath::SmoothStep(0.f, FMath::Max(.01f, Fusion->RiseSeconds), Now() - SurgeStart);
         const float Fade = ReleaseFusion < 0 ? 1.f : 1.f - FMath::SmoothStep(0.f, .075f, Now() - ReleaseFusion);
+        const float StrikePulse = (Mask & 1) ? FlashGain * (1.f - FMath::SmoothStep(0.f, .21f, Now() - StrikeStart)) : 0.f;
         auto Update = [&](UMaterialInstanceDynamic* Mat) {
             Mat->SetVectorParameterValue(TEXT("CenterWS"), FLinearColor(M->GetActorLocation()));
             Mat->SetVectorParameterValue(TEXT("RightWS"), FLinearColor(M->GetActorRightVector()));
@@ -332,7 +352,9 @@ void UArcaneWeaving::PaintInk()
             Mat->SetScalarParameterValue(TEXT("BoundaryNoise"), Fusion->BoundaryNoise);
             Mat->SetScalarParameterValue(TEXT("BoundaryWidth"), Fusion->BoundaryWidth);
             Mat->SetScalarParameterValue(TEXT("FusionBlend"), Fusion->FusionBlend);
-            Mat->SetScalarParameterValue(TEXT("TransitionIntensity"), Fusion->TransitionIntensity);
+            Mat->SetScalarParameterValue(TEXT("StrikePulse"), StrikePulse);
+            Mat->SetScalarParameterValue(TEXT("TransitionIntensity"),
+                Fusion->TransitionIntensity * (Mask == 3 ? 1.f + StrikePulse : 1.f));
             Mat->SetScalarParameterValue(TEXT("PairId"), Mask);
         };
         Update(ChargeOverlay);
@@ -343,8 +365,14 @@ void UArcaneWeaving::PaintInk()
     {
         const float Progress = FMath::Clamp((Now() - SurgeStart) / FMath::Max(.1f, SurgeSeconds), 0.f, 1.f);
         const float Recoil = Mask == 1 ? 1.f - FMath::SmoothStep(0.f, .16f, Now() - StrikeStart) : 0.f;
+        if (Mask == 2)
+        {
+            ChargeOverlay->SetVectorParameterValue(TEXT("CenterWS"), FLinearColor(M->GetActorLocation()));
+            ChargeOverlay->SetVectorParameterValue(TEXT("RightWS"), FLinearColor(M->GetActorRightVector()));
+            ChargeOverlay->SetScalarParameterValue(TEXT("ActivationProgress"), Progress);
+        }
         ChargeOverlay->SetScalarParameterValue(TEXT("ChargePhase"), Progress);
-        ChargeOverlay->SetScalarParameterValue(TEXT("ChargePower"), SurgeStrength);
+        ChargeOverlay->SetScalarParameterValue(TEXT("ChargePower"), Mask == 2 ? SurgeStrength * AirIgnition : SurgeStrength);
         const float Flash = Mask == 4
             ? FlameFlicker * (.6f + .24f * FMath::Sin(Now() * 17.f) + .16f * FMath::Sin(Now() * 31.f))
             : Recoil * FlashGain;
@@ -355,7 +383,10 @@ void UArcaneWeaving::PaintInk()
     if (Mask)
     {
         Auras.RemoveAll([](const auto &A) { return !IsValid(A.Get()) || !A->IsActive(); });
-        const bool Spawn = Auras.IsEmpty() && Now() - LastAura > .35f;
+        const bool HasBody = Mask == 2 ? Auras.ContainsByPredicate([this](const auto& Fx) {
+            return Fx->GetAsset() == AirBody;
+        }) : !Auras.IsEmpty();
+        const bool Spawn = !HasBody && Now() - LastAura > .35f;
         if (Spawn)
             LastAura = Now();
         int Parts = 0;

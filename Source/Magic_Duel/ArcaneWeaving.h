@@ -410,6 +410,7 @@ struct FFusionLook
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere) TSoftObjectPtr<UMaterialInterface> Skin;
+    UPROPERTY(EditAnywhere) TSoftObjectPtr<UMaterialInterface> WindSheets;
     UPROPERTY(EditAnywhere) FFusionLayer First;
     UPROPERTY(EditAnywhere) FFusionLayer Second;
     UPROPERTY(EditAnywhere) FFusionLayer Contact;
@@ -431,13 +432,16 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY(EditAnywhere, Category="Fusion|Charge") TMap<int32, FFusionLook> FusionLooks;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UNiagaraSystem> BodyLightning;
     UPROPERTY(EditAnywhere, Category="Pyre|Charge") TObjectPtr<UNiagaraSystem> FlameBody;
+    UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UStaticMesh> FunnelMesh;
+    UPROPERTY(EditAnywhere, Category="Air|Charge", meta=(ClampMin="0")) float AirIgnition = .24f;
+    UPROPERTY(EditAnywhere, Category="Air|Charge") TSoftObjectPtr<UNiagaraSystem> WindScatter =
+        TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(TEXT("/Game/MyVFX/Air/NS_WindScatter.NS_WindScatter")));
     UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UNiagaraSystem> AirBody;
     UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UMaterialInterface> AirOverlay;
     UPROPERTY(EditAnywhere, Category="Air|Charge") TSoftObjectPtr<UMaterialInterface> FunnelMaterial =
         TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/MyVFX/Air/MI_Cyclone.MI_Cyclone")));
     UPROPERTY(EditAnywhere, Category="Air|Charge", meta=(ClampMin="1",Units="cm")) float FunnelRadius = 112.f;
     UPROPERTY(EditAnywhere, Category="Air|Charge", meta=(ClampMin="1",Units="cm")) float FunnelHeight = 264.f;
-    UPROPERTY(EditAnywhere, Category="Air|Charge", meta=(ClampMin="1",Units="cm")) float FootSwirlRadius = 104.f;
     UPROPERTY(EditAnywhere, Category="Pyre|Charge") TSoftObjectPtr<UNiagaraSystem> PyreOverflow =
         TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(TEXT("/Game/MyVFX/Flame/NS_PyreOverflow.NS_PyreOverflow")));
     UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmOverflow;
@@ -575,9 +579,9 @@ class UArcaneWeaving : public UActorComponent
     FIntPoint BrushLast = FIntPoint::ZeroValue;
     UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> Auras;
     UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmRibbons;
+    UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmScatter;
     UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmWind;
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> WarmFunnel;
-    UPROPERTY(Transient) TObjectPtr<UStaticMesh> FunnelMesh;
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> FunnelLayers;
     UPROPERTY(Replicated) float HeldUntil = 0;
     UPROPERTY(Replicated) EWeavePhase HeldPhase = EWeavePhase::Neutral;

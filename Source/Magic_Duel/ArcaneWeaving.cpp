@@ -44,12 +44,16 @@ UArcaneWeaving::UArcaneWeaving()
     auto Pair = [&](int Mask, FString A, FString B) {
         auto& Look = FusionLooks.Add(Mask);
         Look.Skin = TSoftObjectPtr<UMaterialInterface>(Asset(TEXT("MI_") + A + B));
+        if (Mask & 2)
+            Look.WindSheets = TSoftObjectPtr<UMaterialInterface>(Asset(TEXT("MI_Gust_") + A + B));
         Look.First = Layer(A);
         Look.Second = Layer(B);
         Look.Contact = Layer(TEXT("Contact"));
         Look.Contact.Material = TSoftObjectPtr<UMaterialInterface>(Asset(TEXT("MI_Contact_") + A + B));
         if (Mask == 6 || Mask == 10)
             Look.Contact.System = Layer(TEXT("Drift")).System;
+        else if (!(Mask & 2))
+            Look.Contact.System = Layer(TEXT("Reaction_") + A + B).System;
     };
     Pair(3, TEXT("Tempest"), TEXT("Air"));
     Pair(5, TEXT("Tempest"), TEXT("Pyre"));
@@ -79,8 +83,9 @@ UArcaneWeaving::UArcaneWeaving()
     FrostOverlay = Rime.Get();
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
     InkPlane = Plane.Object;
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-    FunnelMesh = Cylinder.Object;
+    // Subdivided open strip for the wind material to bend and taper.
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> WindGrid(TEXT("/Game/MyVFX/Air/SM_GustSheet.SM_GustSheet"));
+    FunnelMesh = WindGrid.Object;
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Basalt(
         TEXT("/Game/CobaltVFXStarter/Meshes/SM_CVX_Rock.SM_CVX_Rock"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Lava(
@@ -102,7 +107,7 @@ FWeaveRules::FWeaveRules()
 {
     QuillMaterial =
         TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/VFX/Inscription/MI_Quill.MI_Quill")));
-    const TCHAR *Seals[] = {TEXT("Tempest"), TEXT("Vector"), TEXT("Pyre"), TEXT("Frost")};
+    const TCHAR *Seals[] = {TEXT("Tempest"), TEXT("Air"), TEXT("Pyre"), TEXT("Frost")};
     const TCHAR *Effects[] = {TEXT("Lightning"), TEXT("Soul"), TEXT("Fire"), TEXT("Mana")};
     FLinearColor Colors[] = {FLinearColor(.05f, .5f, 1), FLinearColor(.58f, .04f, 1), FLinearColor(1, .16f, .01f),
                              FLinearColor(.24f, 1, 1)};
@@ -111,13 +116,13 @@ FWeaveRules::FWeaveRules()
         auto &S = Styles.Add(1 << j);
         S.Ink = Colors[j];
         S.SealMaterial = TSoftObjectPtr<UMaterialInterface>(
-            FSoftObjectPath(FString::Printf(TEXT("/Game/VFX/Inscription/MI_Seal_%s.MI_Seal_%s"), Seals[j], Seals[j])));
+            FSoftObjectPath(FString::Printf(TEXT("/Game/MyVFX/Magic_Circles/Disciplines/MI_%s.MI_%s"), Seals[j], Seals[j])));
         S.Aura = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(
             FString::Printf(TEXT("/Game/Free_Spells/VFX_Niagara/NS_Free_Spells_Aura_%s.NS_Free_Spells_Aura_%s"),
                             Effects[j], Effects[j])));
     }
-    const TCHAR *Pairs[] = {TEXT("Cyclone"),  TEXT("Corona"),    TEXT("Rime"),
-                            TEXT("Crucible"), TEXT("Astrolabe"), TEXT("Solstice")};
+    const TCHAR *Pairs[] = {TEXT("TempestAir"),  TEXT("TempestPyre"),    TEXT("TempestFrost"),
+                            TEXT("AirPyre"), TEXT("AirFrost"), TEXT("PyreFrost")};
     const float Degrees[] = {132, -24, 12, -56, 72, -96};
     const float Durations[] = {.54f, .42f, .57f, .49f, .62f, .58f};
     int PairIndex = 0;
@@ -130,7 +135,7 @@ FWeaveRules::FWeaveRules()
             S.MergeSeconds = Durations[PairIndex];
             auto Name = Pairs[PairIndex++];
             S.SealMaterial = TSoftObjectPtr<UMaterialInterface>(
-                FSoftObjectPath(FString::Printf(TEXT("/Game/VFX/Inscription/MI_Seal_%s.MI_Seal_%s"), Name, Name)));
+                FSoftObjectPath(FString::Printf(TEXT("/Game/MyVFX/Magic_Circles/Fusions/MI_%s.MI_%s"), Name, Name)));
         }
     auto Add = [this](Tech Id, const TCHAR *Label, int32 Schools, EWeaveForm Form, const TCHAR *Tag, float Cost,
                       float CD, float Build, float CastTime, float Recovery, float Damage, float Radius, float Range,
