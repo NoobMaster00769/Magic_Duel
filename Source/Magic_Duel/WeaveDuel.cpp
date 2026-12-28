@@ -62,6 +62,9 @@ void UArcaneWeaving::HandleInput(float Dt)
         Command(Cmd::Jump);
     if (Press(Rules.DodgeKey) || Press(Rules.CancelKey))
     {
+        // Submit the last complete shape even when Shift lands before the RMB release.
+        if (Press(Rules.DodgeKey) && Capturing && LocalInk.Schools && LocalInk.Finish == EFinish::None)
+            FinishInk(Sequence, Stroke);
         Capturing = PredictHold = false;
         BufferedCast = BufferedDraw = -1;
         Command(Press(Rules.DodgeKey) ? Cmd::Dodge : Cmd::Cancel);

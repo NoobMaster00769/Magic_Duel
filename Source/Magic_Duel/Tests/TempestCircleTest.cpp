@@ -33,7 +33,7 @@ bool FTempestCircleTest::RunTest(const FString &)
     GEditor->RequestPlaySession(Request);
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand(
         [this, Start = -1.f, Step = 0, Frame = 0, School = 1, CheckedTrails = false, Original = TWeakObjectPtr<UMaterialInterface>(),
-         Sites = TArray<FVector>(), Limit = FPlatformTime::Seconds()+100]() mutable
+         ReviewIndex = 0, MoveStep = 0, Deadline = 0.f, Origin = FVector::ZeroVector, Sites = TArray<FVector>(), Limit = FPlatformTime::Seconds()+100]() mutable
         {
             if (FPlatformTime::Seconds() > Limit)
             {
@@ -52,13 +52,28 @@ bool FTempestCircleTest::RunTest(const FString &)
             const bool All = FParse::Param(FCommandLine::Get(), TEXT("FilmCharges"));
             const bool Air = School == 2 || (FParse::Param(FCommandLine::Get(), TEXT("FilmAir")) &&
                              !(School == 1 && Frame > 0 && FParse::Param(FCommandLine::Get(), TEXT("FilmBoth"))));
-            const bool Elements = FrostOnly || Air || (All && (Frame == 0 || School != 1)) || FParse::Param(FCommandLine::Get(), TEXT("FilmElements"));
-            if (Elements && School == 1)
+            const bool Elements = FParse::Param(FCommandLine::Get(), TEXT("FusionReview")) || FrostOnly || Air || (All && (Frame == 0 || School != 1)) || FParse::Param(FCommandLine::Get(), TEXT("FilmElements"));
+            if (Elements && School == 1 && !FParse::Param(FCommandLine::Get(), TEXT("FusionReview")))
                 School = Air ? 2 : 4;
             auto *Body = Air ? W->AirBody.Get() : School == 4 ? W->FlameBody.Get() : School == 8 ? W->FrostBody.Get() : W->BodyLightning.Get();
             auto *Overlay = School == 1 ? W->LightningOverlay.Get() : Air ? W->AirOverlay.Get()
                                        : School == 4 ? W->FlameOverlay.Get() : W->FrostOverlay.Get();
-            auto Circle = Inscription::Example(School, 0, EFinish::None);
+            int Pair = 0;
+            FParse::Value(FCommandLine::Get(), TEXT("FilmFusion="), Pair);
+            constexpr int Pairs[] = {12, 3, 5, 9, 6, 10};
+            const bool Cycle = FParse::Param(FCommandLine::Get(), TEXT("CycleFusion"));
+            if (Cycle)
+                Pair = Pairs[ReviewIndex];
+            const auto* Look = W->FusionLooks.Find(Pair);
+            if (Pair && !TestNotNull(TEXT("Fusion preset"), Look))
+                return true;
+            if (Look)
+            {
+                Body = Look->First.System.Get();
+                Overlay = Look->Skin.Get();
+            }
+            const int First = Pair & -Pair;
+            auto Circle = Inscription::Example(Look ? First : School, Pair ^ First, EFinish::None);
             if (!Step)
             {
                 Original = M->GetMesh()->GetOverlayMaterial();
@@ -73,7 +88,9 @@ bool FTempestCircleTest::RunTest(const FString &)
                 Step = 1;
             }
             const float Age = W->Now() - Start;
-            if ((FrostOnly || Air) && FParse::Param(FCommandLine::Get(), TEXT("IceClose")))
+            const bool Moving = FParse::Param(FCommandLine::Get(), TEXT("MoveCharge"));
+            const float CancelAt = Moving ? 3.95f : Elements ? 2.65f : 4.2f;
+            if ((Look || FrostOnly || Air) && FParse::Param(FCommandLine::Get(), TEXT("IceClose")))
             {
                 if (auto *Arm = M->FindComponentByClass<USpringArmComponent>())
                 {
@@ -81,7 +98,7 @@ bool FTempestCircleTest::RunTest(const FString &)
                     Arm->TargetArmLength = 221.f;
                     Arm->SocketOffset = FVector::ZeroVector;
                     Arm->TargetOffset = FVector(0,0,6);
-                    Arm->SetRelativeRotation(FRotator(-9,-106,0));
+                    Arm->SetRelativeRotation(FRotator(-9,Look ? 165.f : -106.f,0));
                 }
             }
             if (Step == 1 && Age < .65f)
@@ -92,7 +109,7 @@ bool FTempestCircleTest::RunTest(const FString &)
             else if (Step == 1)
             {
                 W->PreviewInk(W->Ink.Serial, Circle);
-                if (W->Ink.Schools == School)
+                if (W->Ink.Schools == (Look ? Pair : School))
                     Step = 2;
             }
             else if (Step == 2 && Age >= 1.15f)
@@ -101,14 +118,38 @@ bool FTempestCircleTest::RunTest(const FString &)
                 TestTrue(TEXT("Sustained circle"), W->Ink.Sustained);
                 Step = 3;
             }
-            else if (Step == 3 && Age >= (Elements ? 2.65f : 4.2f))
+            else if (Step == 3 && Moving && MoveStep == 0 && Age > 1.52f)
             {
+                Origin = M->GetActorLocation();
+                Deadline = W->Until;
+                W->Command(EWeaveCommand::Jump);
+                ++MoveStep;
+            }
+            else if (Step == 3 && Moving && MoveStep == 1 && Age > 1.8f)
+            {
+                TestTrue(TEXT("Jump with held seal"), M->GetActorLocation().Z > Origin.Z + 10);
+                ++MoveStep;
+            }
+            else if (Step == 3 && Moving && MoveStep == 2 && Age > 2.66f)
+            {
+                W->Command(EWeaveCommand::Dodge);
+                TestTrue(TEXT("Dodge with held seal"), W->Phase == EWeavePhase::Dodging);
+                ++MoveStep;
+            }
+            else if (Step == 3 && Age >= CancelAt)
+            {
+                if (Moving)
+                {
+                    TestTrue(TEXT("Dodge moved"), FVector::Dist2D(Origin,M->GetActorLocation()) > 35);
+                    TestTrue(TEXT("Seal resumed"), W->Phase == EWeavePhase::Drawing && W->Ink.Sustained);
+                    TestEqual(TEXT("Expiry unchanged"), W->Until, Deadline);
+                }
                 if (!Elements)
                     TestTrue(TEXT("Distinct strike sites"), Sites.Num() >= 2);
                 W->Command(EWeaveCommand::Cancel);
                 Step = 4;
             }
-            int Bodies = 0, Bolts = 0, Trails = 0;
+            int Other = 0, Contact = 0, Overflow = 0, Bodies = 0, Bolts = 0, Trails = 0;
             TInlineComponentArray<UNiagaraComponent*> FX(M);
             for (auto *C : FX)
             {
@@ -141,6 +182,14 @@ bool FTempestCircleTest::RunTest(const FString &)
                         TestTrue(TEXT("Charge ribbon points with width"), HasPoints);
                     }
                 }
+                if (Look && C->IsActive() && C->GetAttachParent() == M->GetMesh())
+                {
+                    Other += C->GetAsset() == Look->Second.System.Get();
+                    Contact += C->GetAsset() == Look->Contact.System.Get();
+                }
+                if (School == 4 && W->PyreOverflow.Get() && C->GetAsset() == W->PyreOverflow.Get() &&
+                    C->GetAttachParent() == M->GetMesh() && C->IsActive())
+                    ++Overflow;
                 if (C->GetAsset() == Body && C->GetAttachParent() == M->GetMesh() && C->IsActive())
                     ++Bodies;
                 if (C->GetAsset() == W->GroundLightning && C->IsActive())
@@ -164,9 +213,23 @@ bool FTempestCircleTest::RunTest(const FString &)
                 auto *MID = Cast<UMaterialInstanceDynamic>(M->GetMesh()->GetOverlayMaterial());
                 TestTrue(TEXT("Charge overlay"), MID && MID->Parent == Overlay);
             }
-            if (Step == 4 && Age > (Elements ? 2.8f : 4.35f))
+            if (Step == 3 && Moving)
             {
-                TestEqual(TEXT("Clear effects on cancel"), Bodies + Bolts + Trails, 0);
+                TestEqual(TEXT("Moving body"), Bodies, 1);
+                if (Look)
+                {
+                    TestEqual(TEXT("Second element"), Other, 1);
+                    TestEqual(TEXT("Boundary layer"), Contact, 1);
+                }
+                if (FrostOnly || Air)
+                    TestEqual(TEXT("Moving ribbons"), Trails, 1);
+                if (School == 4 && !W->PyreOverflow.IsNull())
+                    TestEqual(TEXT("Rising flames"), Overflow, 1);
+                TestTrue(TEXT("Moving overlay"), M->GetMesh()->GetOverlayMaterial() != Original.Get());
+            }
+            if (Step == 4 && Age > CancelAt + .15f)
+            {
+                TestEqual(TEXT("Clear effects on cancel"), Bodies + Bolts + Trails + Overflow + Contact + Other, 0);
                 TestTrue(TEXT("Restore outline"), M->GetMesh()->GetOverlayMaterial() == Original.Get());
             }
             TestTrue(TEXT("Bounded strikes"), Bolts <= 4);
@@ -174,7 +237,14 @@ bool FTempestCircleTest::RunTest(const FString &)
             {
                 auto *View = World->GetGameViewport()->Viewport;
                 TArray<FColor> Pixels;
-                const auto Path = FPaths::ProjectSavedDir() / (FrostOnly ? TEXT("FrostLook") : All ? TEXT("ChargeReview") : Air ? TEXT("WindLook") : Elements ? TEXT("ElementReview") : TEXT("TempestReview")) / FString::Printf(TEXT("%04d.bgra"), Frame++);
+                FString Folder = FrostOnly ? TEXT("FrostLook") : All ? TEXT("ChargeReview") :
+                                 Air ? TEXT("WindLook") : Elements ? TEXT("ElementReview") : TEXT("TempestReview");
+                if (Moving && !All)
+                    Folder = FString(TEXT("Surge")) / (Air ? TEXT("Air") : FrostOnly ? TEXT("Frost") :
+                                                       Elements ? TEXT("Pyre") : TEXT("Tempest"));
+                if (Look)
+                    Folder = FString::Printf(TEXT("Fusions/F%d"), Pair);
+                const auto Path = FPaths::ProjectSavedDir() / Folder / FString::Printf(TEXT("%04d.bgra"), Frame++);
                 if (Frame == 1)
                     UE_LOG(LogTemp,Display,TEXT("Tempest video %dx%d"),View->GetSizeXY().X,View->GetSizeXY().Y);
                 if (!View->ReadPixels(Pixels) || !FFileHelper::SaveArrayToFile(
@@ -184,7 +254,7 @@ bool FTempestCircleTest::RunTest(const FString &)
                     return true;
                 }
             }
-            if (Age < (Elements ? 3.1f : 4.65f))
+            if (Age < CancelAt + .45f)
                 return false;
             if (FrostOnly || Air)
                 TestTrue(TEXT("Checked ribbon simulation"), CheckedTrails);
@@ -201,13 +271,19 @@ bool FTempestCircleTest::RunTest(const FString &)
                 Step = 0;
                 return false;
             }
-            if (School == 4)
+            if (School == 4 && (!Moving || All))
             {
                 School = 8;
                 Step = 0;
                 return false;
             }
             UE_LOG(LogTemp,Display,TEXT("Tempest sites %d frames %d"),Sites.Num(),Frame);
+            if (Cycle && ++ReviewIndex < UE_ARRAY_COUNT(Pairs))
+            {
+                Step = Frame = MoveStep = 0;
+                Limit = FPlatformTime::Seconds() + 100;
+                return false;
+            }
             return true;
         }));
     ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());

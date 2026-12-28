@@ -32,6 +32,31 @@ using Cmd = EWeaveCommand;
 
 UArcaneWeaving::UArcaneWeaving()
 {
+    auto Asset = [](const FString& Name) {
+        return FSoftObjectPath(TEXT("/Game/MyVFX/Fusion/Body/") + Name + TEXT(".") + Name);
+    };
+    auto Layer = [&](const FString& Name) {
+        FFusionLayer L;
+        L.System = TSoftObjectPtr<UNiagaraSystem>(Asset(TEXT("NS_") + Name));
+        L.Material = TSoftObjectPtr<UMaterialInterface>(Asset(TEXT("MI_") + Name));
+        return L;
+    };
+    auto Pair = [&](int Mask, FString A, FString B) {
+        auto& Look = FusionLooks.Add(Mask);
+        Look.Skin = TSoftObjectPtr<UMaterialInterface>(Asset(TEXT("MI_") + A + B));
+        Look.First = Layer(A);
+        Look.Second = Layer(B);
+        Look.Contact = Layer(TEXT("Contact"));
+        Look.Contact.Material = TSoftObjectPtr<UMaterialInterface>(Asset(TEXT("MI_Contact_") + A + B));
+        if (Mask == 6 || Mask == 10)
+            Look.Contact.System = Layer(TEXT("Drift")).System;
+    };
+    Pair(3, TEXT("Tempest"), TEXT("Air"));
+    Pair(5, TEXT("Tempest"), TEXT("Pyre"));
+    Pair(6, TEXT("Air"), TEXT("Pyre"));
+    Pair(9, TEXT("Tempest"), TEXT("Frost"));
+    Pair(10, TEXT("Air"), TEXT("Frost"));
+    Pair(12, TEXT("Pyre"), TEXT("Frost"));
     static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Body(
         TEXT("/Game/MyVFX/Tempest/NS_BodyLightning.NS_BodyLightning"));
     static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> StrikeFX(
@@ -54,6 +79,8 @@ UArcaneWeaving::UArcaneWeaving()
     FrostOverlay = Rime.Get();
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane.Plane"));
     InkPlane = Plane.Object;
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+    FunnelMesh = Cylinder.Object;
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Basalt(
         TEXT("/Game/CobaltVFXStarter/Meshes/SM_CVX_Rock.SM_CVX_Rock"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Lava(
@@ -234,6 +261,8 @@ void UArcaneWeaving::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLi
     DOREPLIFETIME(UArcaneWeaving, Wins);
     DOREPLIFETIME(UArcaneWeaving, Shards);
     DOREPLIFETIME(UArcaneWeaving, Until);
+    DOREPLIFETIME(UArcaneWeaving, HeldUntil);
+    DOREPLIFETIME(UArcaneWeaving, HeldPhase);
     DOREPLIFETIME(UArcaneWeaving, Started);
     DOREPLIFETIME(UArcaneWeaving, DodgeEnd);
     DOREPLIFETIME(UArcaneWeaving, Chill);
@@ -355,6 +384,8 @@ bool UArcaneWeaving::Choosing() const
 }
 void UArcaneWeaving::Enter(PhaseType P, float Time)
 {
+    if (P != PhaseType::Dodging)
+        HeldUntil = 0;
     if (P != PhaseType::Drawing && P != PhaseType::Neutral)
         Capturing = false;
     Phase = P;
@@ -417,6 +448,11 @@ void UArcaneWeaving::Command_Implementation(Cmd Op, int32 V)
         Locked = !Locked && Rival && !HiddenBySteam();
         return;
     }
+    if (Op == Cmd::Cancel && Phase == PhaseType::Dodging)
+    {
+        HeldUntil = 0;
+        return;
+    }
     if (Op == Cmd::Cancel && Choosing())
     {
         Enter(PhaseType::Recovery, Rules.CancelRecovery);
@@ -431,6 +467,10 @@ void UArcaneWeaving::Command_Implementation(Cmd Op, int32 V)
         FVector Dir = Mage()->GetCharacterMovement()->GetCurrentAcceleration().GetSafeNormal2D();
         if (Dir.IsNearlyZero())
             Dir = Bot ? Mage()->GetActorRightVector() : Mage()->GetActorForwardVector();
+        // Preserve completed seals without refreshing their construction or expiry clocks.
+        HeldPhase = Phase;
+        HeldStart = Started;
+        HeldUntil = Choosing() && (Phase != PhaseType::Drawing || Ink.Sustained) ? Until : 0;
         Mage()->StartDodgeMotion(Dir, *Lib);
         MageCombat::ApplyTimedState(*ASC(), MageTags::DodgeInvulnerable, FMath::Min(Rules.Evade, Lib->DodgeRecovery));
         DodgeEnd = Now() + Rules.DodgeCooldown;
@@ -442,10 +482,10 @@ void UArcaneWeaving::Command_Implementation(Cmd Op, int32 V)
         Startup();
         return;
     }
+    if (Op == Cmd::Jump && (Choosing() || Phase == PhaseType::Neutral) && Frozen <= Now() && !Floating())
+        Mage()->Jump();
     if (Phase != PhaseType::Neutral)
         return;
-    if (Op == Cmd::Jump && Frozen <= Now() && !Floating())
-        Mage()->Jump();
     if (Op == Cmd::Shard && Shards > 0 && Now() < OrbitEnd)
     {
         for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
@@ -586,6 +626,20 @@ void UArcaneWeaving::TickComponent(float Dt, ELevelTick Type, FActorComponentTic
     {
         switch (Phase)
         {
+        case PhaseType::Dodging:
+            if (HeldUntil > Now())
+            {
+                const float Deadline = HeldUntil;
+                Enter(HeldPhase);
+                Started = HeldStart;
+                Until = Deadline;
+            }
+            else if (HeldUntil > 0 && HeldPhase == PhaseType::Constructing &&
+                     HeldUntil + Rules.HoldSeconds > Now() && Mana() >= Active().Cost)
+                Enter(PhaseType::Ready, HeldUntil + Rules.HoldSeconds - Now());
+            else
+                Enter(PhaseType::Neutral);
+            break;
         case PhaseType::Constructing:
             if (Mana() >= Active().Cost)
                 Enter(PhaseType::Ready, Rules.HoldSeconds);

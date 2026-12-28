@@ -397,16 +397,52 @@ class UWeaveRelease : public UGameplayAbility
                                  const FGameplayEventData *Event) override;
 };
 
+USTRUCT()
+struct FFusionLayer
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere) TSoftObjectPtr<UNiagaraSystem> System;
+    UPROPERTY(EditAnywhere) TSoftObjectPtr<UMaterialInterface> Material;
+};
+
+USTRUCT()
+struct FFusionLook
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere) TSoftObjectPtr<UMaterialInterface> Skin;
+    UPROPERTY(EditAnywhere) FFusionLayer First;
+    UPROPERTY(EditAnywhere) FFusionLayer Second;
+    UPROPERTY(EditAnywhere) FFusionLayer Contact;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float ElementAIntensity = 1.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float ElementBIntensity = 1.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0",ClampMax="1")) float FusionBlend = .5f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin=".1",Units="cm")) float BoundaryWidth = 5.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0",Units="cm")) float BoundaryNoise = 8.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0")) float TransitionIntensity = 1.f;
+    UPROPERTY(EditAnywhere, meta=(ClampMin=".01",Units="s")) float RiseSeconds = .38f;
+};
+
 UCLASS(ClassGroup = Combat, meta = (BlueprintSpawnableComponent))
 class UArcaneWeaving : public UActorComponent
 {
     GENERATED_BODY()
   public:
     UArcaneWeaving();
+    UPROPERTY(EditAnywhere, Category="Fusion|Charge") TMap<int32, FFusionLook> FusionLooks;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UNiagaraSystem> BodyLightning;
     UPROPERTY(EditAnywhere, Category="Pyre|Charge") TObjectPtr<UNiagaraSystem> FlameBody;
     UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UNiagaraSystem> AirBody;
     UPROPERTY(EditAnywhere, Category="Air|Charge") TObjectPtr<UMaterialInterface> AirOverlay;
+    UPROPERTY(EditAnywhere, Category="Air|Charge") TSoftObjectPtr<UMaterialInterface> FunnelMaterial =
+        TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/MyVFX/Air/MI_Cyclone.MI_Cyclone")));
+    UPROPERTY(EditAnywhere, Category="Air|Charge", meta=(ClampMin="1",Units="cm")) float FunnelRadius = 112.f;
+    UPROPERTY(EditAnywhere, Category="Air|Charge", meta=(ClampMin="1",Units="cm")) float FunnelHeight = 264.f;
+    UPROPERTY(EditAnywhere, Category="Air|Charge", meta=(ClampMin="1",Units="cm")) float FootSwirlRadius = 104.f;
+    UPROPERTY(EditAnywhere, Category="Pyre|Charge") TSoftObjectPtr<UNiagaraSystem> PyreOverflow =
+        TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(TEXT("/Game/MyVFX/Flame/NS_PyreOverflow.NS_PyreOverflow")));
+    UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmOverflow;
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0")) float FlashGain = .78f;
+    UPROPERTY(EditAnywhere, Category="Pyre|Charge", meta=(ClampMin="0")) float FlameFlicker = .19f;
     UPROPERTY(EditAnywhere, Category="Air|Charge") TSoftObjectPtr<UNiagaraSystem> AirRibbons =
         TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(TEXT("/Game/MyVFX/Air/NS_WindRibbons.NS_WindRibbons")));
     UPROPERTY(EditAnywhere, Category="Tempest|Charge") TObjectPtr<UMaterialInterface> LightningOverlay;
@@ -420,7 +456,7 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY(EditAnywhere, Category="Tempest|Inscription", meta=(ClampMin="0")) float TempestQuillFlow = 1.f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0.01")) float BoltScale = 1.f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="cm")) FVector2D BoltRadius = FVector2D(155, 355);
-    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="s")) FVector2D BoltInterval = FVector2D(.84, 1.25);
+    UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(Units="s")) FVector2D BoltInterval = FVector2D(.68, 1.02);
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin=".1",Units="s")) float ReturnStrikeDelay = .19f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge") bool bShowDarkImpact = false;
     UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax="12")) int32 ChargeWarmupFrames = 7;
@@ -540,9 +576,18 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY() TArray<TObjectPtr<class UNiagaraComponent>> Auras;
     UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmRibbons;
     UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> WarmWind;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> WarmFunnel;
+    UPROPERTY(Transient) TObjectPtr<UStaticMesh> FunnelMesh;
+    UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> FunnelLayers;
+    UPROPERTY(Replicated) float HeldUntil = 0;
+    UPROPERTY(Replicated) EWeavePhase HeldPhase = EWeavePhase::Neutral;
+    float HeldStart = 0;
 
     int32 AuraMask = 0;
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> PreviousOverlay;
+    UPROPERTY(Transient) TArray<TObjectPtr<UObject>> FusionAssets;
+    UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> FusionParticles;
+    float ReleaseFusion = -1.f;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ChargeOverlay;
     float SurgeStart = 0.f;
     float StrikeStart = -10.f;
