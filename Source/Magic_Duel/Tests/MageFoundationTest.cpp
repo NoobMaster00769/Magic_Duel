@@ -1,6 +1,8 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "AbilitySystemComponent.h"
+#include "../ArcaneWeaving.h"
+#include "InputKeyEventArgs.h"
 #include "Animation/AnimInstance.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
@@ -73,35 +75,6 @@ namespace
 			&& AbilitySystem->GetAvatarActor() == Pawn
 			&& AbilitySystem->GetSet<UMageCombatAttributes>() != nullptr;
 	}
-
-	bool HasActiveVfx(const UWorld& World, const UNiagaraSystem* System)
-	{
-		if (!System)
-		{
-			return false;
-		}
-		for (TObjectIterator<UNiagaraComponent> Effect; Effect; ++Effect)
-		{
-			if (Effect->GetWorld() == &World && Effect->GetAsset() == System && Effect->IsActive())
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool HasHandLaunch(const UWorld& World, const UNiagaraSystem* System)
-	{
-		for (TActorIterator<AMageSpellProjectile> Projectile(&World); Projectile; ++Projectile)
-		{
-			const UNiagaraComponent* Effect = Projectile->FindComponentByClass<UNiagaraComponent>();
-			if (Effect && Effect->IsActive() && Effect->GetAsset() == System && !Effect->GetRelativeLocation().IsNearlyZero())
-			{
-				return true;
-			}
-		}
-		return false;
-	}
 }
 
 bool FMageFoundationTest::RunTest(const FString& Parameters)
@@ -125,8 +98,8 @@ bool FMageFoundationTest::RunTest(const FString& Parameters)
 	constexpr float TestHealth = 65.0f;
 	constexpr float TestMana = 40.0f;
 	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([
-		this, Deadline = FPlatformTime::Seconds() + 45.0, StartedInput = false,
-		StartPosition = FVector::ZeroVector, StartYaw = 0.0, bSentImpact = false, ImpactDeadline = 0.0]() mutable
+		this, Deadline = FPlatformTime::Seconds() + 45.0, StartedInput = false, Regen = 0.f, RestRegen = 0.f,
+		StartPosition = FVector::ZeroVector, StartYaw = 0.0, bSentImpact = false, SawImpact = false, ImpactDeadline = 0.0]() mutable
 	{
 		UWorld* Server = FindPIEWorld(NM_ListenServer);
 		UWorld* Client = FindPIEWorld(NM_Client);
@@ -165,6 +138,19 @@ bool FMageFoundationTest::RunTest(const FString& Parameters)
 			const UMageCombatAttributes* ClientAttributes = ClientPawn->GetAbilitySystemComponent()->GetSet<UMageCombatAttributes>();
 			if (!StartedInput)
 			{
+				// Pairing the second mage resets both pools. Wait for that round on both peers.
+				auto* W = ServerPawn->Weaving.Get();
+				if (!W->Other() || !ClientPawn->Weaving->Rival || W->Phase != EWeavePhase::Neutral ||
+					ClientPawn->Weaving->Phase != EWeavePhase::Neutral)
+				{
+					if (FPlatformTime::Seconds() < Deadline) { return false; }
+					AddError(TEXT("Duel did not finish pairing and countdown on both peers."));
+					return true;
+				}
+				// Hold the replication probe constant on this PIE pawn until the client observes it.
+				Regen = W->Rules.Regen;
+				RestRegen = W->Rules.RestRegen;
+				W->Rules.Regen = W->Rules.RestRegen = 0.f;
 				TestEqual(TEXT("Client starts with full health"), ClientAttributes->GetHealth(), ClientAttributes->GetMaxHealth());
 				TestEqual(TEXT("Client starts with full mana"), ClientAttributes->GetMana(), ClientAttributes->GetMaxMana());
 				UAbilitySystemComponent* ServerAbilitySystem = ServerPawn->GetAbilitySystemComponent();
@@ -184,7 +170,7 @@ bool FMageFoundationTest::RunTest(const FString& Parameters)
 				Input->StopContinuousInputInjectionForAction(LookAction);
 			}
 			const bool Replicated = ClientAttributes->GetHealth() == TestHealth && ClientAttributes->GetMana() == TestMana;
-			if ((Moved && Looked && Replicated) || FPlatformTime::Seconds() >= Deadline)
+			if (bSentImpact || (Moved && Looked && Replicated) || FPlatformTime::Seconds() >= Deadline)
 			{
 				Input->StopContinuousInputInjectionForAction(MoveAction);
 				Input->StopContinuousInputInjectionForAction(LookAction);
@@ -192,7 +178,10 @@ bool FMageFoundationTest::RunTest(const FString& Parameters)
 				{
 					TestTrue(TEXT("Enhanced Input moved the owning pawn"), Moved);
 					TestTrue(TEXT("Enhanced Input rotated the owning camera"), Looked);
-					TestTrue(TEXT("Authoritative health and mana reached the owning client"), Replicated);
+					TestEqual(TEXT("Replicated health"), ClientAttributes->GetHealth(), TestHealth);
+					TestEqual(TEXT("Replicated mana"), ClientAttributes->GetMana(), TestMana);
+					ServerPawn->Weaving->Rules.Regen = Regen;
+					ServerPawn->Weaving->Rules.RestRegen = RestRegen;
 					const UMageSpellVfx* Clash = LoadObject<UMageSpellVfx>(nullptr, TEXT("/Game/VFX/AnimeInk/Action/Interactions/ProjectileClash/DA_ProjectileClashVfx.DA_ProjectileClashVfx"));
 					if (!TestNotNull(TEXT("Network clash cue"), Clash)) { return true; }
 					ServerPawn->PlayVisualBurst(Clash->Impact, ServerPawn->GetActorLocation(), FVector::UpVector, 1.0f);
@@ -202,9 +191,13 @@ bool FMageFoundationTest::RunTest(const FString& Parameters)
 				}
 				const UMageImpactCameraModifier* Modifier = Controller->PlayerCameraManager
 					? Cast<UMageImpactCameraModifier>(Controller->PlayerCameraManager->FindCameraModifierByClass(UMageImpactCameraModifier::StaticClass())) : nullptr;
-				if ((Modifier && Modifier->GetActiveProfile()) || FPlatformTime::Seconds() >= ImpactDeadline)
+				SawImpact |= Modifier && Modifier->GetActiveProfile();
+				const bool RegenObserved = RestRegen <= 0.f || (ClientAttributes->GetMana() > TestMana &&
+					ClientAttributes->GetMana() <= ServerPawn->Weaving->Mana() + KINDA_SMALL_NUMBER);
+				if ((SawImpact && RegenObserved) || FPlatformTime::Seconds() >= ImpactDeadline)
 				{
-					TestTrue(TEXT("Replicated clash reaches the owning client's camera presentation"), Modifier && Modifier->GetActiveProfile());
+					TestTrue(TEXT("Replicated clash reaches the owning client's camera presentation"), SawImpact);
+					TestTrue(TEXT("Owning client receives resumed server mana regeneration"), RegenObserved);
 					TestEqual(TEXT("Impact does not dilate the server world"), Server->GetWorldSettings()->GetEffectiveTimeDilation(), 1.0f);
 					TestEqual(TEXT("Impact does not dilate the client world"), Client->GetWorldSettings()->GetEffectiveTimeDilation(), 1.0f);
 					return true;
@@ -319,185 +312,113 @@ bool FMageImpactPresentationTest::RunTest(const FString& Parameters)
 
 bool FMageSandboxCombatTest::RunTest(const FString& Parameters)
 {
-	const FString SandboxPath = TEXT("/Game/Tests/L_MageSandbox");
-	if (GEditor->PlayWorld || !FPackageName::DoesPackageExist(SandboxPath))
-	{
-		AddError(TEXT("Open the project with the sandbox asset installed and stop any active PIE session."));
-		return false;
-	}
-	ULevelEditorPlaySettings* Settings = DuplicateObject(GetDefault<ULevelEditorPlaySettings>(), GetTransientPackage());
+	if (GEditor->PlayWorld) { AddError(TEXT("Stop PIE first.")); return false; }
+	auto* Settings = DuplicateObject(GetDefault<ULevelEditorPlaySettings>(), GetTransientPackage());
 	Settings->SetPlayNetMode(PIE_Standalone);
-	Settings->SetRunUnderOneProcess(true);
 	Settings->SetPlayNumberOfClients(1);
+	Settings->SetRunUnderOneProcess(true);
 	FRequestPlaySessionParams Request;
 	Request.EditorPlaySettings = Settings;
-	Request.GlobalMapOverride = SandboxPath;
+	Request.GlobalMapOverride = TEXT("/Game/Tests/L_MageSandbox");
 	Request.bAllowOnlineSubsystem = false;
 	GEditor->RequestPlaySession(Request);
 
-	enum class EStep : uint8 { AimBolt, CastBolt, BoltHit, CastSeed, SeedField, CastCollapse, Collapse, Dodge, Switched, Reset };
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([
-		this, Step = EStep::AimBolt, Deadline = FPlatformTime::Seconds() + 30.0, Field = TWeakObjectPtr<AMageGravityField>(),
-		bArcReleased = false, bSeedReleased = false, bCollapseBurst = false, DodgeStart = FVector::ZeroVector, bDodgeObserved = false]() mutable
+	enum class EStep { Spawn, Draw, Confirm, Cast, Hit, Dodge, Recover, Reset, Redraw, Interrupt };
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Step = EStep::Spawn,
+		Deadline = FPlatformTime::Seconds() + 30., Key = FKey(), Health = 0.f, Mana = 0.f]() mutable
 	{
-		UWorld* World = FindPIEWorld(NM_Standalone);
-		APlayerController* Controller = World ? World->GetFirstPlayerController() : nullptr;
-		AMageCharacter* Pawn = Controller ? Controller->GetPawn<AMageCharacter>() : nullptr;
-		UEnhancedInputLocalPlayerSubsystem* Input = Controller
-			? ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(Controller->GetLocalPlayer()) : nullptr;
+		using P = EWeavePhase;
+		auto* World = FindPIEWorld(NM_Standalone);
+		auto* PC = World ? World->GetFirstPlayerController() : nullptr;
+		auto* Pawn = PC ? PC->GetPawn<AMageCharacter>() : nullptr;
+		auto* W = Pawn ? Pawn->Weaving.Get() : nullptr;
 		if (FPlatformTime::Seconds() >= Deadline)
 		{
-			AddError(FString::Printf(TEXT("Sandbox combat timed out at step %d."), static_cast<int32>(Step)));
+			AddError(FString::Printf(TEXT("Sandbox step %d timed out, phase %d"), int(Step), W ? int(W->Phase) : -1));
 			return true;
 		}
-		const AMageSandboxGameMode* Mode = World ? World->GetAuthGameMode<AMageSandboxGameMode>() : nullptr;
-		if (!HasInitializedAvatar(Pawn) || !Input || !Mode)
+		if (!W || !HasInitializedAvatar(Pawn) || World->GetTimeSeconds() < 1.f) { return false; }
+		auto Input = [PC](FKey K, EInputEvent Event)
 		{
-			return false;
-		}
-		TActorIterator<AMagePracticeTarget> Target(World);
-		if (!Target)
-		{
-			return false;
-		}
-		const UInputMappingContext* Mapping = FindObjectFast<UInputMappingContext>(Pawn, TEXT("MoveLookMapping"));
-		if (!Mapping || !Input->HasMappingContext(Mapping))
-		{
-			return false;
-		}
-		const UMageSpellData* Arc = Mode->GetPrimarySpell();
-		const UMageSpellData* Seed = Mode->GetSecondarySpell(MageTags::Gravity);
-		const UMageSpellVfx* ArcLook = Arc ? MageVfx::Resolve(*Pawn, *Arc) : nullptr;
-		const UMageSpellVfx* SeedLook = Seed ? MageVfx::Resolve(*Pawn, *Seed) : nullptr;
-		if (!ArcLook || !SeedLook)
-		{
-			AddError(TEXT("Both sandbox spells must reference their editable VFX look assets."));
-			return true;
-		}
-		const UMageSpellVfx& ArcVfx = *ArcLook;
-		const UMageSpellVfx& SeedVfx = *SeedLook;
-		const auto Press = [this, Pawn, Input](FName Name)
-		{
-			if (const UInputAction* Action = FindObjectFast<UInputAction>(Pawn, Name))
-			{
-				Input->InjectInputForAction(Action, FInputActionValue(true), {}, {});
-			}
-			else
-			{
-				AddError(FString::Printf(TEXT("Missing sandbox input action %s."), *Name.ToString()));
-			}
+			PC->InputKey(FInputKeyEventArgs(nullptr, FInputDeviceId::CreateFromInternalId(0), K, Event, FPlatformTime::Cycles64()));
 		};
-		const auto AimAt = [Controller, Pawn](const FVector& Location)
+		if (Key.IsValid()) { Input(Key, IE_Released); Key = FKey(); }
+		auto Press = [&](FKey K) { Key = K; Input(K, IE_Pressed); };
+		if (Step == EStep::Spawn)
 		{
-			Controller->SetControlRotation((Location - Pawn->GetPawnViewLocation()).Rotation());
-		};
-		UAbilitySystemComponent* AbilitySystem = Pawn->GetAbilitySystemComponent();
-		const UAbilitySystemComponent* TargetSystem = Target->GetAbilitySystemComponent();
-		const auto Mana = [AbilitySystem]() { return AbilitySystem->GetNumericAttribute(UMageCombatAttributes::GetManaAttribute()); };
-		const auto TargetHealth = [TargetSystem]() { return TargetSystem->GetNumericAttribute(UMageCombatAttributes::GetHealthAttribute()); };
+			Press(W->Rules.PracticeBotKey);
+			Step = EStep::Draw;
+			return false;
+		}
+		auto* Enemy = W->Other();
+		if (!Enemy || !Enemy->ASC()) { return false; }
+		Enemy->Bot = false;
+		const auto& Bolt = W->Def(ETechnique::ArcBolt);
 		switch (Step)
 		{
-		case EStep::AimBolt:
-			AimAt(Target->GetActorLocation());
-			Step = EStep::CastBolt;
+		case EStep::Draw:
+			if (W->Phase != P::Neutral || Enemy->Phase != P::Neutral) { return false; }
+			Health = Enemy->Health();
+			Mana = W->Mana();
+			TestTrue(TEXT("Practice lock"), W->Locked);
+			W->BeginInk(W->Ink.Serial + 1);
+			W->FinishInk(W->Ink.Serial, Inscription::Example(Bolt.Schools, 0, Bolt.Finish));
+			Step = EStep::Confirm;
 			break;
-		case EStep::CastBolt:
-			Press(TEXT("CastPrimaryAction"));
-			Step = EStep::BoltHit;
+		case EStep::Confirm:
+			if (!W->CanFire()) { return false; }
+			TestTrue(TEXT("Arc Bolt ready"), W->Current == ETechnique::ArcBolt);
+			TestEqual(TEXT("Free preparation"), W->Mana(), Mana);
+			Press(W->Rules.ConfirmKey);
+			Step = EStep::Cast;
 			break;
-		case EStep::BoltHit:
-			bArcReleased |= HasHandLaunch(*World, ArcVfx.Flight.System) && HasActiveVfx(*World, ArcVfx.Cast.System);
-			if (TargetHealth() < 100.0f)
-			{
-				TestTrue(TEXT("Arc Bolt flashes and launches its Niagara trail at the casting hand"), bArcReleased);
-				TestTrue(TEXT("Arc Bolt creates impact Niagara when it reaches the target"), HasActiveVfx(*World, ArcVfx.Impact.System));
-				TestEqual(TEXT("Arc Bolt charges mana"), Mana(), 88.0f);
-				TestEqual(TEXT("Arc Bolt damages the practice target"), TargetHealth(), 78.0f);
-				AimAt(FVector(Target->GetActorLocation().X, Target->GetActorLocation().Y - 130.0, 8.0));
-				Step = EStep::CastSeed;
-			}
+		case EStep::Cast:
+			if (W->Phase != P::Casting) { return false; }
+			TestEqual(TEXT("No cost before release"), W->Mana(), Mana);
+			Step = EStep::Hit;
 			break;
-		case EStep::CastSeed:
-			if (!AbilitySystem->HasMatchingGameplayTag(MageTags::Casting))
-			{
-				Press(TEXT("CastSecondaryAction"));
-				Step = EStep::SeedField;
-			}
-			break;
-		case EStep::SeedField:
-			bSeedReleased |= HasHandLaunch(*World, SeedVfx.Flight.System) && HasActiveVfx(*World, SeedVfx.Cast.System);
-			for (TActorIterator<AMageGravityField> Found(World); Found; ++Found)
-			{
-				TestTrue(TEXT("Singularity Seed flashes and launches its Niagara lens between the hands"), bSeedReleased);
-				TestTrue(TEXT("The seed field starts its Niagara layer"), HasActiveVfx(*World, SeedVfx.Field.System));
-				TestEqual(TEXT("Singularity Seed charges mana"), Mana(), 66.0f);
-				const USphereComponent* Volume = Found->FindComponentByClass<USphereComponent>();
-				TestNotNull(TEXT("Gravity field has an interaction volume"), Volume);
-				if (Volume)
-				{
-					TestEqual(TEXT("Gravity arena profile scales the field"), Volume->GetUnscaledSphereRadius(), 468.75f);
-				}
-				Field = *Found;
-				AimAt(Found->GetActorLocation() + FVector(0.0, 0.0, 70.0));
-				Step = EStep::CastCollapse;
-				break;
-			}
-			break;
-		case EStep::CastCollapse:
-			if (!AbilitySystem->HasMatchingGameplayTag(MageTags::Casting) && !AbilitySystem->HasMatchingGameplayTag(MageTags::ArcBoltCooldown))
-			{
-				Press(TEXT("CastPrimaryAction"));
-				Step = EStep::Collapse;
-			}
-			break;
-		case EStep::Collapse:
-			if (!bCollapseBurst && HasActiveVfx(*World, SeedVfx.Collapse.System))
-			{
-				bCollapseBurst = true;
-				if (FParse::Param(FCommandLine::Get(), TEXT("MageMangaActionPreview")))
-				{
-					FTimerHandle PreviewTimer;
-					World->GetTimerManager().SetTimer(PreviewTimer, FTimerDelegate::CreateLambda([]
-					{
-						FScreenshotRequest::RequestScreenshot(FPaths::ConvertRelativePathToFull(
-							FPaths::ProjectSavedDir() / TEXT("MangaAction_ElectromagneticCollapse.png")), false, false);
-					}), 0.17f, false);
-				}
-			}
-			if (TargetHealth() == 50.0f && !AbilitySystem->HasMatchingGameplayTag(MageTags::Casting))
-			{
-				TestTrue(TEXT("Electromagnetic Collapse starts its dedicated Niagara burst"), bCollapseBurst);
-				TestEqual(TEXT("Collapse uses one Arc Bolt cast"), Mana(), 54.0f);
-				DodgeStart = Pawn->GetActorLocation();
-				Press(TEXT("DodgeAction"));
-				Step = EStep::Dodge;
-			}
+		case EStep::Hit:
+			if (Enemy->Health() >= Health || W->Phase != P::Neutral) { return false; }
+			TestEqual(TEXT("One bolt hit"), Health - Enemy->Health(), Bolt.Damage);
+			TestTrue(TEXT("Arc Bolt on cooldown"), W->Ends[int(Bolt.Id)] > W->Now());
+			Press(W->Rules.DodgeKey);
+			Step = EStep::Dodge;
 			break;
 		case EStep::Dodge:
-			if (AbilitySystem->HasMatchingGameplayTag(MageTags::DodgeRecovery) && !bDodgeObserved)
-			{
-				bDodgeObserved = true;
-				TestTrue(TEXT("Dodge starts without launching Manny into falling"), Pawn->GetCharacterMovement()->IsMovingOnGround());
-			}
-			if (AbilitySystem->HasMatchingGameplayTag(MageTags::DodgeCooldown) && !AbilitySystem->HasMatchingGameplayTag(MageTags::DodgeRecovery))
-			{
-				TestTrue(TEXT("Grounded dodge travels across the arena"), FVector::Dist2D(DodgeStart, Pawn->GetActorLocation()) > 75.0);
-				TestTrue(TEXT("Dodge stays grounded"), Pawn->GetCharacterMovement()->IsMovingOnGround());
-				Press(TEXT("SwitchSecondaryAction"));
-				Step = EStep::Switched;
-			}
+			if (W->Phase != P::Dodging) { return false; }
+			TestTrue(TEXT("Invulnerable during evade"), W->ASC()->HasMatchingGameplayTag(MageTags::DodgeInvulnerable));
+			Step = EStep::Recover;
 			break;
-		case EStep::Switched:
-			if (Pawn->GetPlayerState<AMagePlayerState>()->GetSecondaryDiscipline() == MageTags::Prism
-				&& AbilitySystem->HasMatchingGameplayTag(MageTags::SwitchCooldown))
-			{
-				Press(TEXT("ResetPracticeAction"));
-				Step = EStep::Reset;
-			}
+		case EStep::Recover:
+			if (W->Phase != P::Neutral) { return false; }
+			TestFalse(TEXT("Invulnerability expired"), W->ASC()->HasMatchingGameplayTag(MageTags::DodgeInvulnerable));
+			TestTrue(TEXT("Dodge cooldown survives recovery"), W->DodgeEnd > W->Now());
+			Press(W->Rules.ResetKey);
+			Step = EStep::Reset;
 			break;
 		case EStep::Reset:
-			return TargetHealth() == 100.0f && Mana() == 100.0f && !Field.IsValid()
-				&& Pawn->GetPlayerState<AMagePlayerState>()->GetSecondaryDiscipline() == MageTags::Gravity;
+			if (W->Phase != P::Countdown) { return false; }
+			TestEqual(TEXT("Rival health restored"), Enemy->Health(), Health);
+			TestEqual(TEXT("Mana restored"), W->Mana(), Mana);
+			TestTrue(TEXT("Cooldowns reset"), W->DodgeEnd == 0 && W->Ends[int(Bolt.Id)] == 0);
+			Step = EStep::Redraw;
+			break;
+		case EStep::Redraw:
+			if (W->Phase != P::Neutral) { return false; }
+			W->BeginInk(W->Ink.Serial + 1);
+			W->FinishInk(W->Ink.Serial, Inscription::Example(Bolt.Schools, 0, Bolt.Finish));
+			Step = EStep::Interrupt;
+			break;
+		case EStep::Interrupt:
+			if (!W->CanFire()) { return false; }
+			W->Command(EWeaveCommand::Confirm);
+			TestTrue(TEXT("Second cast started"), W->Phase == P::Casting);
+			W->ASC()->SetNumericAttributeBase(UMageCombatAttributes::GetHealthAttribute(), W->Health() - 1.f);
+			TestTrue(TEXT("Damage interrupts startup"), W->Phase == P::Stagger);
+			TestEqual(TEXT("Interrupted cast is free"), W->Mana(), Mana);
+			TestEqual(TEXT("No cooldown on interruption"), W->Ends[int(Bolt.Id)], 0.f);
+			return true;
+		default: break;
 		}
 		return false;
 	}));
