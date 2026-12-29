@@ -10,6 +10,7 @@
 #include "../InkRendererTools.h"
 #include "../MageSpellVfx.h"
 #include "NiagaraSystem.h"
+#include "NiagaraComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "InputKeyEventArgs.h"
@@ -176,6 +177,9 @@ bool FWeaveTest::RunTest(const FString &Parameters)
             for (auto *C : M->GetComponentsByTag(UStaticMeshComponent::StaticClass(), TEXT("InscriptionSeal")))
                 if (CastChecked<UStaticMeshComponent>(C)->IsVisible())
                     Count++;
+            for (auto* C : M->GetComponentsByTag(UNiagaraComponent::StaticClass(), TEXT("InscriptionSeal")))
+                if (C->IsActive() && CastChecked<UNiagaraComponent>(C)->IsVisible())
+                    ++Count;
             TestEqual(TEXT("One visible seal"), Count, 1);
             FScreenshotRequest::RequestScreenshot(
                 FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / FString::Printf(TEXT("Fusion%d.png"), N)),

@@ -33,7 +33,7 @@ bool FTempestCircleTest::RunTest(const FString &)
     GEditor->RequestPlaySession(Request);
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand(
         [this, Start = -1.f, Step = 0, Frame = 0, School = 1, CheckedTrails = false, Original = TWeakObjectPtr<UMaterialInterface>(),
-         ReviewIndex = 0, MoveStep = 0, Deadline = 0.f, Origin = FVector::ZeroVector, Sites = TArray<FVector>(), Limit = FPlatformTime::Seconds()+100]() mutable
+         ReviewIndex = 0, FirstSerial = -1, MoveStep = 0, Deadline = 0.f, Origin = FVector::ZeroVector, Sites = TArray<FVector>(), Limit = FPlatformTime::Seconds()+100]() mutable
         {
             if (FPlatformTime::Seconds() > Limit)
             {
@@ -101,8 +101,36 @@ bool FTempestCircleTest::RunTest(const FString &)
                 W->Enter(EWeavePhase::Neutral);
                 W->BeginInk(W->Ink.Serial + 1);
                 Start = W->Now();
+                FirstSerial = W->Ink.Serial;
                 Step = 1;
             }
+            if (Seals && Look)
+            {
+                // Exercise the actual lift-and-resume path for pairs.
+                if (Step == 1 && !W->Ink.Sustained && W->Ink.Schools != Pair &&
+                    W->Ink.Serial == FirstSerial)
+                {
+                    auto Base = Inscription::Example(First, 0, EFinish::None);
+                    const float Elapsed = W->Now() - Start;
+                    if (Elapsed < .58f)
+                    {
+                        Base.SetNum(FMath::Min(Base.Num(), 2 + int(Elapsed * 42)));
+                        W->PreviewInk(W->Ink.Serial, Base);
+                    }
+                    else
+                    {
+                        W->FinishInk(W->Ink.Serial, Base);
+                        TestTrue(TEXT("First seal held"), W->Ink.Sustained && W->Ink.Schools == First);
+                    }
+                }
+                if (W->Ink.Serial == FirstSerial && W->Now() - Start >= 1.22f)
+                {
+                    W->BeginInk(W->Ink.Serial + 1);
+                    Start = W->Now();
+                }
+                Circle = Inscription::Example(Pair ^ First, 0, EFinish::None);
+            }
+            const bool HoldingFirst = Seals && Look && W->Ink.Serial == FirstSerial;
             const float Age = W->Now() - Start;
             const bool Moving = FParse::Param(FCommandLine::Get(), TEXT("MoveCharge"));
             const float CancelAt = Moving ? 3.95f : Elements ? 2.65f : 4.2f;
@@ -117,12 +145,12 @@ bool FTempestCircleTest::RunTest(const FString &)
                     Arm->SetRelativeRotation(FRotator(-9,Look ? 165.f : -106.f,0));
                 }
             }
-            if (Step == 1 && Age < .65f)
+            if (!HoldingFirst && Step == 1 && Age < .65f)
             {
-                Circle.SetNum(FMath::Clamp(2 + int(Age*35), 2, 23));
+                Circle.SetNum(FMath::Clamp(2 + int(Age*35), 2, FMath::Min(23, Circle.Num())));
                 W->PreviewInk(W->Ink.Serial, Circle);
             }
-            else if (Step == 1)
+            else if (!HoldingFirst && Step == 1)
             {
                 W->PreviewInk(W->Ink.Serial, Circle);
                 if (W->Ink.Schools == (Look ? Pair : School))
@@ -250,7 +278,9 @@ bool FTempestCircleTest::RunTest(const FString &)
                     TestEqual(TEXT("Rising flames"), Overflow, 1);
                 TestTrue(TEXT("Moving overlay"), M->GetMesh()->GetOverlayMaterial() != Original.Get());
             }
-            if (Step == 4 && Age > CancelAt + .15f)
+            if (Step == 4 && Age > CancelAt + .045f && Age < CancelAt + W->AuraReleaseSeconds * .8f)
+                TestTrue(TEXT("Skin persists during release"), M->GetMesh()->GetOverlayMaterial() != Original.Get());
+            if (Step == 4 && Age > CancelAt + W->AuraReleaseSeconds + .05f)
             {
                 TestEqual(TEXT("Clear effects on cancel"), Bodies + Bolts + Trails + Overflow + Contact + Other + Scatter, 0);
                 TestTrue(TEXT("Restore outline"), M->GetMesh()->GetOverlayMaterial() == Original.Get());
@@ -275,9 +305,26 @@ bool FTempestCircleTest::RunTest(const FString &)
                     Folder = FString::Printf(TEXT("ArcFlash/F%d"), Pair);
                 if (Seals)
                 {
-                    Folder = FString::Printf(TEXT("SealStudio/F%d"), SealKeys[ReviewIndex]);
-                    if (Step == 3 && Frame == 45)
+                    Folder = FString::Printf(TEXT("Sigil/F%d"), SealKeys[ReviewIndex]);
+                    if (Step == 3 && Age > 1.3f && Age < 1.65f)
                     {
+                        auto* Target = W->Rules.Styles.FindChecked(SealKeys[ReviewIndex]).SealSystem.Get();
+                        int Visible = 0;
+                        for (auto* C : FX)
+                            if (C->ComponentHasTag(TEXT("InscriptionSeal")) && C->IsActive() && C->GetAsset() == Target)
+                            {
+                                ++Visible;
+                                auto Ctrl = C->GetSystemInstanceController();
+                                if (Ctrl)
+                                    Ctrl->WaitForConcurrentTickAndFinalize(false);
+                                auto* Sim = Ctrl ? Ctrl->GetSystemInstance_Unsafe() : nullptr;
+                                int Live = 0;
+                                if (Sim)
+                                    for (auto& E : Sim->GetEmitters())
+                                        Live += E->GetNumParticles() > 0;
+                                TestEqual(TEXT("Circle, Ring and Fountain emitting"), Live, 3);
+                            }
+                        TestEqual(TEXT("One active casting system"), Visible, 1);
                         auto* Mat = W->Rules.Styles.FindChecked(SealKeys[ReviewIndex]).SealMaterial.Get();
                         TestTrue(TEXT("Loaded authored seal"), Mat && Mat->GetPathName().StartsWith(TEXT("/Game/MyVFX/Magic_Circles/")));
                     }

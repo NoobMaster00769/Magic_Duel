@@ -84,6 +84,8 @@ void UArcaneWeaving::InitInk()
 
     for (const auto &It : Rules.Styles)
     {
+        if (auto* System = It.Value.SealSystem.LoadSynchronous())
+            SealSystems.Add(It.Key, System);
         if (auto *Parent = It.Value.SealMaterial.LoadSynchronous())
             SealMIDs.Add(It.Key, UMaterialInstanceDynamic::Create(Parent, this));
         if (!Artwork || !Artwork->Auras.Contains(It.Key))
@@ -97,6 +99,12 @@ void UArcaneWeaving::InitInk()
         Prepare(AimDisc);
         AimMaterial = AimDisc->CreateDynamicMaterialInstance(0, Rules.WarningMaterial);
     }
+    SealFX = NewObject<UNiagaraComponent>(M);
+    SealFX->SetAutoActivate(false);
+    SealFX->SetAutoDestroy(false);
+    SealFX->SetTranslucentSortPriority(2);
+    SealFX->ComponentTags.Add(TEXT("InscriptionSeal"));
+    SealFX->RegisterComponent();
     Plate = NewObject<UStaticMeshComponent>(M);
     Plate->ComponentTags.Add(TEXT("InscriptionSeal"));
     Plate->SetVisibility(false);
@@ -127,7 +135,7 @@ void UArcaneWeaving::UpdateTempest(float Time)
             GroundBolts.RemoveAtSwap(Index);
         }
     }
-    if (!Storm || ReleaseFusion >= 0.f || !GroundLightning || Time < NextBolt || GroundBolts.Num() >= 4)
+    if (!Storm || AuraReleaseStart >= 0.f || !GroundLightning || Time < NextBolt || GroundBolts.Num() >= 4)
         return;
 
     NextBolt = Time + .15f;
@@ -226,20 +234,31 @@ void UArcaneWeaving::PaintInk()
     const int CastSchool = Windup ? Active().Schools : 0;
     const bool BodyCast = CastSchool == 1 || CastSchool == 2 || CastSchool == 4 || CastSchool == 8;
     int Mask = Live ? I.Schools : (BodyCast || FusionLooks.Contains(CastSchool)) ? CastSchool : Charge > Now() ? 1 : 0;
-    if (!Mask && FusionLooks.Contains(AuraMask))
+    // Let attached particles finish while the skin recedes. A new stroke can
+    // interrupt this tail without reviving the old component.
+    const float ReleaseDuration = FMath::Clamp(AuraReleaseSeconds, .05f, .36f);
+    if (!Mask && AuraMask)
     {
-        if (ReleaseFusion < 0)
-            ReleaseFusion = Now();
-        if (Now() - ReleaseFusion < .075f)
+        if (AuraReleaseStart < 0)
+        {
+            AuraReleaseStart = Now();
+            for (auto Fx : Auras)
+                if (IsValid(Fx))
+                    Fx->Deactivate();
+        }
+        if (Now() - AuraReleaseStart < ReleaseDuration)
             Mask = AuraMask;
     }
     else
-        ReleaseFusion = -1.f;
+        AuraReleaseStart = -1.f;
+    const float Fade = AuraReleaseStart < 0 ? 1.f :
+        1.f - FMath::SmoothStep(0.f, ReleaseDuration, Now() - AuraReleaseStart);
     const auto* Fusion = FusionLooks.Find(Mask);
     if (Fusion && !Fusion->Skin.Get())
         Fusion = nullptr;
     if (AuraMask != Mask)
     {
+        CarriedElement = Fusion && (Mask & AuraMask) && FMath::IsPowerOfTwo(uint32(AuraMask)) ? AuraMask : 0;
         for (auto A : Auras)
             if (IsValid(A))
                 A->DestroyComponent();
@@ -341,20 +360,20 @@ void UArcaneWeaving::PaintInk()
     if (Fusion && ChargeOverlay)
     {
         const float Rise = FMath::SmoothStep(0.f, FMath::Max(.01f, Fusion->RiseSeconds), Now() - SurgeStart);
-        const float Fade = ReleaseFusion < 0 ? 1.f : 1.f - FMath::SmoothStep(0.f, .075f, Now() - ReleaseFusion);
+        const float Arrival = CarriedElement ? (CarriedElement == (Mask & -Mask) ? -1.f : 2.f) : Fusion->FusionBlend;
         const float StrikePulse = (Mask & 1) ? FlashGain * (1.f - FMath::SmoothStep(0.f, .21f, Now() - StrikeStart)) : 0.f;
         auto Update = [&](UMaterialInstanceDynamic* Mat) {
             Mat->SetVectorParameterValue(TEXT("CenterWS"), FLinearColor(M->GetActorLocation()));
             Mat->SetVectorParameterValue(TEXT("RightWS"), FLinearColor(M->GetActorRightVector()));
-            Mat->SetScalarParameterValue(TEXT("ActivationProgress"), Rise * Fade);
-            Mat->SetScalarParameterValue(TEXT("ElementAIntensity"), Fusion->ElementAIntensity);
-            Mat->SetScalarParameterValue(TEXT("ElementBIntensity"), Fusion->ElementBIntensity);
+            Mat->SetScalarParameterValue(TEXT("ActivationProgress"), (CarriedElement ? .36f + .64f * Rise : Rise) * Fade);
+            Mat->SetScalarParameterValue(TEXT("ElementAIntensity"), Fusion->ElementAIntensity * (CarriedElement && CarriedElement != (Mask & -Mask) ? Rise : 1.f));
+            Mat->SetScalarParameterValue(TEXT("ElementBIntensity"), Fusion->ElementBIntensity * (CarriedElement && CarriedElement == (Mask & -Mask) ? Rise : 1.f));
             Mat->SetScalarParameterValue(TEXT("BoundaryNoise"), Fusion->BoundaryNoise);
             Mat->SetScalarParameterValue(TEXT("BoundaryWidth"), Fusion->BoundaryWidth);
-            Mat->SetScalarParameterValue(TEXT("FusionBlend"), Fusion->FusionBlend);
+            Mat->SetScalarParameterValue(TEXT("FusionBlend"), FMath::Lerp(Arrival, Fusion->FusionBlend, Rise));
             Mat->SetScalarParameterValue(TEXT("StrikePulse"), StrikePulse);
             Mat->SetScalarParameterValue(TEXT("TransitionIntensity"),
-                Fusion->TransitionIntensity * (Mask == 3 ? 1.f + StrikePulse : 1.f));
+                Fusion->TransitionIntensity * (Mask == 3 ? 1.f + StrikePulse : 1.f) * (CarriedElement ? Rise : 1.f));
             Mat->SetScalarParameterValue(TEXT("PairId"), Mask);
         };
         Update(ChargeOverlay);
@@ -378,6 +397,19 @@ void UArcaneWeaving::PaintInk()
             : Recoil * FlashGain;
         ChargeOverlay->SetScalarParameterValue(TEXT("ReturnFlash"), Flash);
     }
+    if (ChargeOverlay)
+    {
+        const float Age = Now() - SurgeStart;
+        const float Attack = FMath::Clamp(Age / FMath::Max(.1f, Fusion ? Fusion->RiseSeconds : SurgeSeconds), 0.f, 1.f);
+        ChargeOverlay->SetVectorParameterValue(TEXT("CrestOrigin"), FLinearColor(M->GetActorLocation()));
+        ChargeOverlay->SetScalarParameterValue(TEXT("CrestAge"), Attack);
+        ChargeOverlay->SetScalarParameterValue(TEXT("CrestGain"), CrestIntensity);
+        ChargeOverlay->SetScalarParameterValue(TEXT("CrestFade"), Fade);
+        ChargeOverlay->SetScalarParameterValue(TEXT("CrestCarry"), CarriedElement ? 1.f : 0.f);
+    }
+    for (auto Layer : FunnelLayers)
+        if (IsValid(Layer))
+            Layer->SetScalarParameterValueOnMaterials(TEXT("CrestFade"), Fade);
     FVector Base = M->GetActorLocation();
     FLinearColor Mixed = FLinearColor::Black;
     if (Mask)
@@ -386,7 +418,7 @@ void UArcaneWeaving::PaintInk()
         const bool HasBody = Mask == 2 ? Auras.ContainsByPredicate([this](const auto& Fx) {
             return Fx->GetAsset() == AirBody;
         }) : !Auras.IsEmpty();
-        const bool Spawn = !HasBody && Now() - LastAura > .35f;
+        const bool Spawn = AuraReleaseStart < 0 && !HasBody && Now() - LastAura > .35f;
         if (Spawn)
             LastAura = Now();
         int Parts = 0;
@@ -448,10 +480,15 @@ void UArcaneWeaving::PaintInk()
         if (auto *Pair = Rules.Styles.Find(Mask))
             Mixed = Pair->Ink;
     }
-    if (Alpha <= 0 || I.Points.IsEmpty() || !InkPlane)
-    {
+    auto HideSeal = [&]() {
+        if (SealFX && SealFX->IsActive())
+            SealFX->DeactivateImmediate();
         if (Plate)
             Plate->SetVisibility(false);
+    };
+    if (Alpha <= 0 || I.Points.IsEmpty() || !InkPlane)
+    {
+        HideSeal();
         if (Brush)
             Brush->SetVisibility(false);
         BrushTail = -1;
@@ -460,7 +497,8 @@ void UArcaneWeaving::PaintInk()
         return;
     }
     const float Time = Now();
-    if (SealMask != I.Schools)
+    const bool NewSeal = SealMask != I.Schools;
+    if (NewSeal)
     {
         SealMask = I.Schools;
         SealStart = Time;
@@ -480,24 +518,26 @@ void UArcaneWeaving::PaintInk()
     auto *MID = SealMIDs.FindRef(SealMask).Get();
     if (Style && MID && Rules.Engrave)
     {
+        if (NewSeal && Pair)
+            MID->SetScalarParameterValue(TEXT("ReverseOrder"), I.First > (I.Schools ^ I.First) ? 1.f : 0.f);
         float T = FMath::Clamp(
             (Time - SealStart) / FMath::Max(.01f, Pair ? Style->MergeSeconds : Rules.SealBloomSeconds), 0.f, 1.f);
         float Pulse = FMath::Square(1 - T);
         float Kick = FMath::Sin(T * PI) * Style->BloomKick;
-        if (!Pair && ChargeOverlay)
+        if (ChargeOverlay)
         {
             const float Age = Time - SurgeStart;
             const float Snap = FMath::SmoothStep(.035f, .115f, Age);
             Kick += SealRebound * (2.f * Snap - 1.f) * (1.f - FMath::SmoothStep(.115f, .29f, Age));
         }
+        // Compress before the final registration, then let the rings recoil.
+        Kick += Style->BloomKick * (.74f * FMath::Exp(-FMath::Square((T - .78f) * 10.f))
+                                   - .46f * FMath::Exp(-FMath::Square((T - .59f) * 11.f)));
         double Size = Span * .01 * (1 - .8 * Focus) * Rules.SealSize * (1 - .28 * Pulse + Kick + .10 * (1 - Alpha));
         const FQuat Face = FQuat(I.Facing.Vector(), FMath::DegreesToRadians(Style->EntryDegrees * (Pulse - Focus))) *
                            FRotationMatrix::MakeFromXY(-X, -Y).ToQuat();
-        Plate->SetWorldTransform(FTransform(Face, O, FVector(Size, Size, 1)));
-        if (Plate->GetMaterial(0) != MID)
-            Plate->SetMaterial(0, MID);
-        if (Pair)
-            MID->SetScalarParameterValue(TEXT("Merge"), T);
+        Size *= Style->SealScale;
+        MID->SetScalarParameterValue(TEXT("Merge"), T);
         MID->SetScalarParameterValue(TEXT("Visibility"), Alpha);
         MID->SetScalarParameterValue(TEXT("Ignition"), Pulse + Kick * (Pair ? Rules.LinkStrength : 1.f));
         MID->SetScalarParameterValue(TEXT("Etch"), Rules.EtchWeight);
@@ -505,10 +545,31 @@ void UArcaneWeaving::PaintInk()
         MID->SetScalarParameterValue(TEXT("Motion"), Rules.RingSpeed / .32f);
         MID->SetScalarParameterValue(TEXT("Brightness"),
                                      Rules.Glow * .185f * (1 + FMath::Sin(PI * Focus) * Style->BloomKick * 7));
-        Plate->SetVisibility(true);
+        if (auto* System = SealSystems.FindRef(SealMask).Get())
+        {
+            // The original Circle mesh is a 100 cm plane at 2.5x scale.
+            Plate->SetVisibility(false);
+            SealFX->SetWorldTransform(FTransform(Face, O, FVector(Size / 2.5)));
+            if (SealFX->GetAsset() != System || !SealFX->IsActive())
+            {
+                SealFX->DeactivateImmediate();
+                SealFX->SetAsset(System);
+                SealFX->SetVariableMaterial(TEXT("User.SealFace"), MID);
+                SealFX->Activate(true);
+            }
+        }
+        else
+        {
+            if (SealFX->IsActive())
+                SealFX->DeactivateImmediate();
+            Plate->SetWorldTransform(FTransform(Face, O, FVector(Size, Size, 1)));
+            if (Plate->GetMaterial(0) != MID)
+                Plate->SetMaterial(0, MID);
+            Plate->SetVisibility(true);
+        }
     }
     else
-        Plate->SetVisibility(false);
+        HideSeal();
     using V = FVector2D;
     Brush->SetWorldTransform(FTransform(FRotationMatrix::MakeFromXY(X, Y).ToQuat(), O));
     auto Map = [&](V P) { return FVector(P.X * Span, P.Y * Span, 0); };

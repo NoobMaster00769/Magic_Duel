@@ -108,6 +108,8 @@ struct FInscriptionStyle
     UPROPERTY(EditAnywhere) FLinearColor Ink = FLinearColor::White;
     UPROPERTY(EditAnywhere) TSoftObjectPtr<UNiagaraSystem> Aura;
     UPROPERTY(EditAnywhere) TSoftObjectPtr<class UMaterialInterface> SealMaterial;
+    UPROPERTY(EditAnywhere) TSoftObjectPtr<UNiagaraSystem> SealSystem;
+    UPROPERTY(EditAnywhere, meta=(ClampMin="0.05")) float SealScale = 1.f;
     UPROPERTY(EditAnywhere, meta = (ClampMin = ".05")) float MergeSeconds = .53f;
     UPROPERTY(EditAnywhere) float EntryDegrees = 32;
     UPROPERTY(EditAnywhere) float BloomKick = .12f;
@@ -466,6 +468,8 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax="12")) int32 ChargeWarmupFrames = 7;
     UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax=".3")) float SealRebound = .14f;
     UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax="3")) float SurgeStrength = 1.f;
+    UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin=".05",ClampMax=".36",Units="s")) float AuraReleaseSeconds = .24f;
+    UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin="0",ClampMax="3")) float CrestIntensity = 1.f;
     UPROPERTY(EditAnywhere, Category="Charge|Impact", meta=(ClampMin=".1",Units="s")) float SurgeSeconds = .48f;
     UPROPERTY(EditAnywhere, Category="Tempest|Charge", meta=(ClampMin="0.05", ClampMax="2", Units="s")) float BoltLifetime = 1.4f;
     virtual void BeginPlay() override;
@@ -568,6 +572,8 @@ class UArcaneWeaving : public UActorComponent
     FVector2D MousePath = FVector2D::ZeroVector;
     UPROPERTY() TObjectPtr<class UStaticMeshComponent> AimDisc;
     UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> AimMaterial;
+    UPROPERTY(Transient) TObjectPtr<class UNiagaraComponent> SealFX;
+    UPROPERTY(Transient) TMap<int32,TObjectPtr<UNiagaraSystem>> SealSystems;
     UPROPERTY() TObjectPtr<class UStaticMeshComponent> Plate;
     UPROPERTY(Transient) TMap<int32, TObjectPtr<class UMaterialInstanceDynamic>> SealMIDs;
     UPROPERTY(Transient) TArray<TObjectPtr<class UNiagaraSystem>> WarmAuras;
@@ -591,7 +597,8 @@ class UArcaneWeaving : public UActorComponent
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> PreviousOverlay;
     UPROPERTY(Transient) TArray<TObjectPtr<UObject>> FusionAssets;
     UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> FusionParticles;
-    float ReleaseFusion = -1.f;
+    float AuraReleaseStart = -1.f;
+    int32 CarriedElement = 0;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ChargeOverlay;
     float SurgeStart = 0.f;
     float StrikeStart = -10.f;

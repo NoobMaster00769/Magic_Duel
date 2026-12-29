@@ -11,6 +11,54 @@
 #include "NiagaraDecalRendererProperties.h"
 #include "Engine/StaticMesh.h"
 
+bool UInkRendererTools::BindCastingMesh(UNiagaraSystem* System, UMaterialInterface* Face, UMaterialInterface* Halo, FLinearColor Tint)
+{
+    if (!System || !Face || !Halo || !System->GetPathName().StartsWith(TEXT("/Game/MyVFX/Magic_Circles/Systems/NS_")))
+        return false;
+    System->Modify();
+    FNiagaraVariable Binding(FNiagaraTypeDefinition::GetUMaterialDef(), TEXT("User.SealFace"));
+    auto& Store = System->GetExposedParameters();
+    Store.AddParameter(Binding);
+    Store.SetUObject(Face, Binding);
+    int32 Adapted = 0;
+    for (auto& Handle : System->GetEmitterHandles())
+    {
+        auto* E = Handle.GetEmitterData();
+        if (!E)
+            continue;
+        E->bLocalSpace = true;
+        const bool Main = Handle.GetName() == TEXT("Circle");
+        for (auto* R : E->GetRenderers())
+            if (auto* Mesh = Cast<UNiagaraMeshRendererProperties>(R))
+            {
+                Mesh->Modify();
+                Mesh->bOverrideMaterials = true;
+                Mesh->OverrideMaterials.SetNum(1);
+                auto& Slot = Mesh->OverrideMaterials[0];
+                Slot.ExplicitMat = Main ? Face : Halo;
+                if (Main)
+                    Slot.UserParamBinding.Parameter = Binding;
+                ++Adapted;
+            }
+        TArray<UNiagaraScript*> Scripts;
+        E->GetScripts(Scripts, false, false);
+        for (auto* Script : Scripts)
+        {
+            if (!Script)
+                continue;
+            auto& Params = Script->RapidIterationParameters;
+            TArray<FNiagaraVariable> Vars;
+            Params.GetParameters(Vars);
+            for (auto& V : Vars)
+                if (V.GetType() == FNiagaraTypeDefinition::GetColorDef() &&
+                    V.GetName().ToString().EndsWith(TEXT(".MakeVectorFromLinearColorRGB.Color")))
+                    Params.SetParameterValue(Tint, V);
+        }
+    }
+    System->PostEditChange();
+    return Adapted == 2;
+}
+
 TArray<UMaterialInterface *> UInkRendererTools::InkSlots(UNiagaraSystem *System,
                                                          const TMap<FString, UMaterialInterface *> &Replacements)
 {

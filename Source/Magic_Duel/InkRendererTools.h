@@ -9,6 +9,9 @@ class UInkRendererTools : public UBlueprintFunctionLibrary
     GENERATED_BODY()
   public:
 #if WITH_EDITOR
+    UFUNCTION(BlueprintCallable, Category="Mage|Editor")
+    static bool BindCastingMesh(UNiagaraSystem* System, UMaterialInterface* Face, UMaterialInterface* Halo, FLinearColor Tint);
+
     UFUNCTION(BlueprintCallable, Category = "Mage|Editor")
     static bool BorrowEmitter(UNiagaraSystem *Target, UNiagaraSystem *Source, FName Layer, FName Alias);
 

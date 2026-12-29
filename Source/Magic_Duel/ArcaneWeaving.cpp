@@ -107,6 +107,10 @@ FWeaveRules::FWeaveRules()
 {
     QuillMaterial =
         TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/VFX/Inscription/MI_Quill.MI_Quill")));
+    auto CastingSystem = [](const TCHAR* Name) {
+        return TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(FString::Printf(
+            TEXT("/Game/MyVFX/Magic_Circles/Systems/NS_%s.NS_%s"), Name, Name)));
+    };
     const TCHAR *Seals[] = {TEXT("Tempest"), TEXT("Air"), TEXT("Pyre"), TEXT("Frost")};
     const TCHAR *Effects[] = {TEXT("Lightning"), TEXT("Soul"), TEXT("Fire"), TEXT("Mana")};
     FLinearColor Colors[] = {FLinearColor(.05f, .5f, 1), FLinearColor(.58f, .04f, 1), FLinearColor(1, .16f, .01f),
@@ -115,6 +119,7 @@ FWeaveRules::FWeaveRules()
     {
         auto &S = Styles.Add(1 << j);
         S.Ink = Colors[j];
+        S.SealSystem = CastingSystem(Seals[j]);
         S.SealMaterial = TSoftObjectPtr<UMaterialInterface>(
             FSoftObjectPath(FString::Printf(TEXT("/Game/MyVFX/Magic_Circles/Disciplines/MI_%s.MI_%s"), Seals[j], Seals[j])));
         S.Aura = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(
@@ -134,6 +139,7 @@ FWeaveRules::FWeaveRules()
             S.EntryDegrees = Degrees[PairIndex];
             S.MergeSeconds = Durations[PairIndex];
             auto Name = Pairs[PairIndex++];
+            S.SealSystem = CastingSystem(Name);
             S.SealMaterial = TSoftObjectPtr<UMaterialInterface>(
                 FSoftObjectPath(FString::Printf(TEXT("/Game/MyVFX/Magic_Circles/Fusions/MI_%s.MI_%s"), Name, Name)));
         }

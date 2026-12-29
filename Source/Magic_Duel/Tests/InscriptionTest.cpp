@@ -2,6 +2,7 @@
 #include "../ArcaneWeaving.h"
 #include "../MageCharacter.h"
 #include "Editor.h"
+#include "NiagaraComponent.h"
 #include "EngineUtils.h"
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -123,6 +124,9 @@ bool FInscriptionNet::RunTest(const FString &)
                 if (Plate->IsVisible() && Cast<UMaterialInstanceDynamic>(Plate->GetMaterial(0)))
                     ++Count;
             }
+            for (auto* C : M->GetComponentsByTag(UNiagaraComponent::StaticClass(), TEXT("InscriptionSeal")))
+                if (C->IsActive() && CastChecked<UNiagaraComponent>(C)->IsVisible())
+                    ++Count;
             return Count;
         };
         auto Points = Inscription::Example(8, 2, EFinish::Right);
