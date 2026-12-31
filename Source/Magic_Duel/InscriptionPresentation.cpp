@@ -213,7 +213,14 @@ void UArcaneWeaving::PaintInk()
     const bool DodgeHold = Phase == EWeavePhase::Dodging && HeldUntil > 0 &&
                            (Now() < HeldUntil || HeldPhase == EWeavePhase::Constructing);
     bool Live = Choosing() || Capturing || DodgeHold;
-    if (!Live && Painted.Points.IsEmpty() && AuraMask == 0 && Charge <= Now())
+    // Reuse the artist's full Pyre/Frost stacks during release buildup, even for direct casts.
+    // While drawing or holding the inscription the original fusion still owns the aura.
+    const int32 CastBase = Phase != EWeavePhase::Casting ? 0 :
+        (Current == ETechnique::Supernova || Current == ETechnique::PlasmaLance || Current == ETechnique::MeteorForge || Current == ETechnique::CometRush ||
+         Current == ETechnique::SteamVeil) ? 4 :
+        (Current == ETechnique::CryoDischarge || Current == ETechnique::FrozenCircuit || Current == ETechnique::OrbitArsenal ||
+         Current == ETechnique::GlacialPrison) ? 8 : 0;
+    if (!CastBase && !Live && Painted.Points.IsEmpty() && AuraMask == 0 && Charge <= Now())
         return;
     if (Live)
     {
@@ -231,7 +238,7 @@ void UArcaneWeaving::PaintInk()
     if (Windup)
         Alpha = 1 - Focus;
     auto &I = Painted;
-    const int CastSchool = Windup ? Active().Schools : 0;
+    const int CastSchool = Windup ? (CastBase ? CastBase : Active().Schools) : 0;
     const bool BodyCast = CastSchool == 1 || CastSchool == 2 || CastSchool == 4 || CastSchool == 8;
     int Mask = Live ? I.Schools : (BodyCast || FusionLooks.Contains(CastSchool)) ? CastSchool : Charge > Now() ? 1 : 0;
     // Let attached particles finish while the skin recedes. A new stroke can

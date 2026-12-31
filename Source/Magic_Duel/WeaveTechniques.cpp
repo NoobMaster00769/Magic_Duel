@@ -1,6 +1,8 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "ArcaneWeaving.h"
+#include "ArcBoltLightning.h"
+#include "MeteorForgeVfx.h"
 #include "DrawDebugHelpers.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -22,25 +24,104 @@
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
 #include "Sound/SoundBase.h"
+#include "TimerManager.h"
 
 using Tech = ETechnique;
 using PhaseType = EWeavePhase;
 using Cmd = EWeaveCommand;
 
+namespace
+{
+// Only cosmetic. Each sample is one instance of the artist's event-driven spike cluster.
+void FrostFront(UArcaneWeaving& W, const FTechnique& T, FVector Site, float Size)
+{
+    UWorld* World = W.GetWorld();
+    if (!World || World->GetNetMode() == NM_DedicatedServer || Size <= 0)
+        return;
+    const bool Nova = T.Id == Tech::FrostNova;
+    const bool Field = T.Id == Tech::Encroach;
+    const bool Break = T.Id == Tech::Shatter;
+    const int Count = Nova ? 9 : Field ? 11 : Break ? 4 : 1;
+    const float Facing = (Site - W.Mage()->GetActorLocation()).Rotation().Yaw;
+    FRandomStream Rng(193 + int(T.Id));
+    for (int i = 0; i < Count; ++i)
+    {
+        const float Progress = float(i) / FMath::Max(1, Count - 1);
+        const float Angle = Facing + (Break ? Rng.FRandRange(-17,17) : i * 137.508f);
+        const float Reach = Nova ? (.38f + .44f * Progress) * T.Radius
+                          : Field ? (.12f + .75f * Progress) * T.Radius
+                          : Break ? (Progress - .65f) * T.Radius : 0.f;
+        const FVector Probe = Site + FRotator(0, Angle, 0).Vector() * Reach;
+        FHitResult Floor;
+        FCollisionQueryParams Query(NAME_None, false, W.Mage());
+        Query.AddIgnoredActor(W.Rival.Get());
+        if (!World->LineTraceSingleByObjectType(Floor, Probe + FVector(0,0,45), Probe - FVector(0,0,180),
+                                                 FCollisionObjectQueryParams(ECC_WorldStatic), Query) ||
+            Floor.ImpactNormal.Z < .55f)
+            continue;
+        const float Delay = Progress * (Field ? T.Duration * .5f : Nova ? .17f : .085f);
+        const float Scale = Size * Rng.FRandRange(.82f,1.12f);
+        const FVector Place = Floor.ImpactPoint + Floor.ImpactNormal * 2.f;
+        const auto Rotation = FRotationMatrix::MakeFromZX(Floor.ImpactNormal, FRotator(0, Angle, 0).Vector()).Rotator();
+        auto Bloom = [&W, Place, Rotation, Scale, Id = T.Id]()
+        {
+            if (W.Phase == PhaseType::Countdown || W.Phase == PhaseType::Finished || !W.Def(Id).Burst)
+                return;
+            UNiagaraFunctionLibrary::SpawnSystemAtLocation(&W, W.Def(Id).Burst, Place, Rotation, FVector(Scale));
+        };
+        if (Delay <= 0)
+            Bloom();
+        else
+        {
+            FTimerHandle Handle;
+            World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(&W, Bloom), Delay, false);
+        }
+    }
+}
+}
+
 void UArcaneWeaving::Cue_Implementation(Tech Id, FVector Where)
 {
     auto &T = Def(Id);
+    if (Id == Tech::ThunderDive)
+        DiveImpact(Where);
+    if (Id == Tech::PlasmaLance)
+        PlasmaImpact(Where);
+    if (Id == Tech::Supernova)
+        NovaImpact(Where);
+    if (Id == Tech::MeteorForge)
+        ForgeImpact(Where);
+    if (Id == Tech::CometRush)
+        CometImpact(Where);
+    if (Id == Tech::OrbitArsenal)
+        ArsenalImpact(Where);
+    if (Id == Tech::CryoDischarge)
+        CryoImpact(Where);
+    if (Id == Tech::FrozenCircuit && CircuitStyle && GetNetMode() != NM_DedicatedServer)
+        for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
+            if (It->Id == Id && It->Source == this && It->GetActorLocation().Equals(Where, 2.))
+                It->FlashCircuit(true);
     DrawStrokes(Id, EInkMoment::Burst, Where);
     if (T.Form == EWeaveForm::Ray)
         DrawStrokes(Id, EInkMoment::Beam, Where);
     const auto *CueArt = Art(Id);
     if (T.Burst && (!CueArt || !CueArt->UseStrokes || CueArt->ShowBurst))
     {
-        FMageNiagaraLook Burst = T.Look ? T.Look->Impact : FMageNiagaraLook{};
-        Burst.System = T.Burst;
-        Burst.Scale = CueArt ? CueArt->BurstScale : 1;
-        MageVfx::SpawnBurst(*GetWorld(), Burst, Where + (CueArt ? CueArt->BurstOffset : FVector::ZeroVector),
-                            FRotator::ZeroRotator);
+        if (Id == Tech::ArcBolt && GetNetMode() != NM_DedicatedServer && CueArt && T.Look &&
+            T.Look->Flight.System && T.Look->Flight.System != CueArt->Travel && Mage())
+            ArcBoltLightning::Contact(*Mage(), *T.Look, Where + CueArt->BurstOffset, CueArt->BurstWindow);
+        if (CueArt && (Id == Tech::IceLance || Id == Tech::FrostNova || Id == Tech::Encroach || Id == Tech::Shatter))
+        {
+            FrostFront(*this, T, Where + CueArt->BurstOffset, CueArt->BurstScale);
+        }
+        else
+        {
+            FMageNiagaraLook Burst = T.Look ? T.Look->Impact : FMageNiagaraLook{};
+            Burst.System = T.Burst;
+            Burst.Scale = CueArt ? CueArt->BurstScale : 1;
+            MageVfx::SpawnBurst(*GetWorld(), Burst, Where + (CueArt ? CueArt->BurstOffset : FVector::ZeroVector),
+                                FRotator::ZeroRotator);
+        }
     }
     if (T.Sound)
         UGameplayStatics::PlaySoundAtLocation(this, T.Sound, Where);
@@ -70,6 +151,48 @@ void UArcaneWeaving::Field(Tech Id, FVector Where)
             Where, Def(Id).Duration);
     F->Goal = Point;
 }
+// Pick a single field so overlapping hazards never multiply a cast.
+AWeaveForm *UArcaneWeaving::FieldAt(FVector Site, Tech Cast) const
+{
+    if (!Mage() || !Mage()->HasAuthority())
+        return nullptr;
+    AWeaveForm *Best = nullptr;
+    double Distance = TNumericLimits<double>::Max();
+    for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
+    {
+        if (It->Kind != EFormKind::Field || !IsValid(It->Source) || It->Expires <= Now())
+            continue;
+        const bool Own = It->Source == this;
+        const bool Enemy = It->Source->Mage() == Rival.Get();
+        const auto FieldId = It->Id;
+        const bool Counter = Enemy && ((Cast == Tech::Repulse && Rules.DisperseVeil && FieldId == Tech::SteamVeil) ||
+                                       (Cast == Tech::FrostNova && Rules.QuenchInferno && FieldId == Tech::InfernoField));
+        const bool Combo = Own && ((Cast == Tech::ChainDischarge && Rules.ConductCircuit && FieldId == Tech::FrozenCircuit) ||
+                                    (Cast == Tech::Grasp && Rules.VortexFieldPull > 1.f &&
+                                     (FieldId == Tech::InfernoField || FieldId == Tech::Encroach || FieldId == Tech::FrozenCircuit)));
+        if (!Counter && !Combo)
+            continue;
+        const double D = FVector::Distance(It->GetActorLocation(), Site);
+        if (D <= (Counter ? Def(Cast).Radius : It->Radius) && D < Distance)
+        {
+            Distance = D;
+            Best = *It;
+        }
+    }
+    return Best;
+}
+
+void UArcaneWeaving::Dispel(Tech Cast, FVector Center)
+{
+    if (auto *FieldActor = FieldAt(Center, Cast))
+    {
+        const FVector Site = FieldActor->GetActorLocation();
+        FieldActor->Destroy();
+        // The flash is cosmetic. It must not apply Steam Veil's vision penalty.
+        Cue(Cast == Tech::FrostNova ? Tech::SteamVeil : Tech::Repulse, Site);
+    }
+}
+
 void UArcaneWeaving::Release()
 {
     if (!Mage()->HasAuthority() || Phase != PhaseType::Casting || Now() < Until)
@@ -129,13 +252,12 @@ void UArcaneWeaving::Release()
     }
     if (T.Form == EWeaveForm::Dash || Id == Tech::ThunderDive)
     {
-        if (Art(Id) && (Id == Tech::FlashPropulsion || Id == Tech::CometRush))
+        if (Art(Id) && Id == Tech::FlashPropulsion)
             Cue(Id, P);
         Direction = Dir.GetSafeNormal2D();
         Origin = P;
         Destination = Point;
         MotionEnd = Time + T.Duration;
-        NextTrail = Time;
         HitDash = false;
         if (Id == Tech::CometRush && Mage()->GetVelocity().Size2D() > Rules.MomentumThreshold)
             Direction *= Rules.RushMultiplier;
@@ -174,6 +296,7 @@ void UArcaneWeaving::Release()
         break;
     }
     case Tech::Repulse:
+        Dispel(Id, P);
         for (TActorIterator<AWeaveForm> F(GetWorld()); F; ++F)
             if (F->Kind == EFormKind::Bolt && F->Source != this && Def(F->Id).Deflectable && !F->Reflected &&
                 F->GetDistanceTo(Mage()) < T.Radius)
@@ -191,6 +314,7 @@ void UArcaneWeaving::Release()
         Impact(Id, Point);
         return;
     case Tech::FrostNova:
+        Dispel(Id, P);
         Strike(T, P);
         break;
     case Tech::ChainDischarge:
@@ -198,6 +322,7 @@ void UArcaneWeaving::Release()
         FHitResult Hit;
         FCollisionQueryParams Params(NAME_None, false, Mage());
         FVector End = P + Dir * T.SpeedOrRange;
+        TOptional<FVector> Relay;
         if (GetWorld()->SweepSingleByChannel(Hit, P, End, FQuat::Identity, ECC_Visibility,
                                              FCollisionShape::MakeSphere(T.HitRadius), Params))
         {
@@ -219,13 +344,21 @@ void UArcaneWeaving::Release()
                     if (Rival && F->GetDistanceTo(Rival) < T.Radius)
                     {
                         Strike(T, End, Rules.ChainScale * Scale, true);
-                        if (T.Look)
-                            Mage()->PlayVisualLine(*T.Look, End, Rival->GetActorLocation());
+                        Relay = Rival->GetActorLocation();
                     }
                 }
             }
         }
-        if (T.Look)
+        if (Id == Tech::ChainDischarge)
+            if (auto *Network = FieldAt(End, Id))
+            {
+                // Advance one normal pulse. Simulate still checks the lanes, invulnerability and damage cap.
+                Network->Next = Time;
+                Cue(Tech::FrozenCircuit, Network->GetActorLocation());
+            }
+        if (T.Look && Id == Tech::ChainDischarge)
+            ChainStrike(Hand, End, Relay.IsSet(), Relay.Get(FVector::ZeroVector));
+        else if (T.Look)
             Mage()->PlayVisualLine(*T.Look, Hand, End);
         Impact(Id, End);
         return;
@@ -241,8 +374,9 @@ void UArcaneWeaving::Release()
     case Tech::MeteorForge:
         // Keep the falling body in the sight line and below overhead cover.
         {
-            const FVector Top =
-                Point + FVector::UpVector * Rules.DropHeight - Dir.GetSafeNormal2D() * Rules.DropHeight * .22;
+            const float Height = Rules.DropHeight * (ForgeStyle ? ForgeStyle->HeightMultiplier : 1.f);
+            const float Slope = ForgeStyle ? ForgeStyle->EntrySlope : .22f;
+            const FVector Top = Point + FVector::UpVector * Height - Dir.GetSafeNormal2D() * Height * Slope;
             FHitResult Roof;
             FCollisionQueryParams Query(NAME_None, false, Mage());
             Query.AddIgnoredActor(Rival);
@@ -268,7 +402,8 @@ void UArcaneWeaving::Release()
             F->Index = i;
             F->Init(this, Id, EFormKind::Orbit, P, T.Duration);
         }
-        break;
+        // Summoning is carried by the wind. Reserve the shatter cue for real impacts.
+        return;
     default:
         break;
     }
@@ -313,12 +448,6 @@ void UArcaneWeaving::Simulate(float Dt)
         FHitResult Block;
         Mage()->AddActorWorldOffset(Direction * T.SpeedOrRange * FMath::Min(Dt, MotionEnd - Now()), true, &Block);
         Finish = Block.bBlockingHit;
-        if (Current == Tech::CometRush && Now() >= NextTrail)
-        {
-            auto *Trail = GetWorld()->SpawnActor<AWeaveForm>();
-            Trail->Init(this, Current, EFormKind::Trail, P, .32f);
-            NextTrail = Now() + .08f;
-        }
         if (!HitDash && Rival && Mage()->GetDistanceTo(Rival) < T.Radius)
         {
             Strike(T, Mage()->GetActorLocation(),
@@ -340,8 +469,7 @@ void UArcaneWeaving::Simulate(float Dt)
                                FMath::Clamp(float(Origin.Z - Destination.Z) / FMath::Max(1.f, Rules.DiveHeight), 0.f,
                                             1.f) /
                                FMath::Max(1.f, T.Damage));
-            if (!Art(Current) || (Current != Tech::FlashPropulsion && Current != Tech::CometRush))
-                Impact(Current, Mage()->GetActorLocation());
+            Impact(Current, Mage()->GetActorLocation());
             Enter(PhaseType::Recovery, T.Recovery);
         }
     }
@@ -395,6 +523,15 @@ void UArcaneWeaving::Strike(const FTechnique &T, FVector Center, float Scale, bo
         if (Id == Tech::Grasp)
             Push = Delta.Size2D() < 100 ? (Mage()->GetActorLocation() - Rival->GetActorLocation()).GetSafeNormal2D()
                                         : -Push;
-        Target->Mage()->LaunchCharacter(Push * T.Force + FVector(0, 0, Id == Tech::Eruption ? 420 : 155), true, true);
+        float Strength = T.Force;
+        if (Id == Tech::Grasp)
+            if (auto *Trap = FieldAt(Center, Id))
+            {
+                const FVector Toward = Trap->GetActorLocation() - Rival->GetActorLocation();
+                Push = Toward.GetSafeNormal2D();
+                Strength *= FMath::Clamp(Rules.VortexFieldPull, 1.f, 2.f) * FMath::Min(1.f, float(Toward.Size2D()) / 180.f);
+                Cue(Tech::Grasp, Trap->GetActorLocation());
+            }
+        Target->Mage()->LaunchCharacter(Push * Strength + FVector(0, 0, Id == Tech::Eruption ? 420 : 155), true, true);
     }
 }

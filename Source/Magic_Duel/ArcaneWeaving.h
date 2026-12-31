@@ -268,6 +268,12 @@ struct FWeaveRules
 {
     GENERATED_BODY()
     FWeaveRules();
+    UPROPERTY(EditAnywhere, Category="Interactions") bool QuenchInferno = true;
+    UPROPERTY(EditAnywhere, Category="Interactions") bool DisperseVeil = true;
+    UPROPERTY(EditAnywhere, Category="Interactions") bool OpposedShotsCancel = true;
+    UPROPERTY(EditAnywhere, Category="Interactions") bool ConductCircuit = true;
+    UPROPERTY(EditAnywhere, Category="Interactions", meta=(ClampMin="1", ClampMax="2"))
+    float VortexFieldPull = 1.35f;
     UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = "0")) float StormLiftHeight = 360;
     UPROPERTY(EditAnywhere, Category = "Movement", meta = (ClampMin = ".05")) float StormLiftSeconds = .29f;
     UPROPERTY(EditAnywhere, Category = "Meteor", meta = (ClampMin = "100")) float DropHeight = 1100;
@@ -367,6 +373,8 @@ struct FWeaveRules
     UPROPERTY(EditAnywhere, Category = "Balance") float RushMultiplier = 1.22f;
     UPROPERTY(EditAnywhere, Category = "Balance") float DiveHeight = 400;
     UPROPERTY(EditAnywhere, Category = "Balance") float SteamOpacity = .22f;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta=(ClampMin="0",ClampMax="900")) float CircuitWallHeight = 420;
+    UPROPERTY(EditAnywhere, Category = "Balance", meta=(ClampMin=".6",ClampMax="1")) float CircuitWallReach = .8f;
     UPROPERTY(EditAnywhere, Category = "Balance") float CircuitWidth = 95;
     UPROPERTY(EditAnywhere, Category = "Balance") float OrbitRadius = 118;
     UPROPERTY(EditAnywhere, Category = "Balance") float OrbitDegreesPerSecond = 170;
@@ -547,6 +555,57 @@ class UArcaneWeaving : public UActorComponent
 
   private:
     friend class FWeaveTest;
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Tempest")
+    TObjectPtr<class UStormflightVfx> StormStyle;
+    void UpdateStormflight();
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Tempest")
+    TObjectPtr<class UThunderDiveVfx> DiveStyle;
+    void UpdateDiveLightning();
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class UPlasmaLanceVfx> PlasmaStyle;
+    void UpdatePlasmaCharge();
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class UCometRushVfx> RushStyle;
+    TWeakObjectPtr<class UNiagaraComponent> CometWake;
+    void UpdateCometWake();
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class UOrbitArsenalVfx> ArsenalStyle;
+    TWeakObjectPtr<class UNiagaraComponent> ArsenalWind;
+    TArray<TWeakObjectPtr<class UStaticMeshComponent>> ArsenalGusts;
+    void UpdateArsenalWind();
+    void ArsenalImpact(FVector Site);
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class UGlacialPrisonVfx> BlizzardStyle;
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class USteamVeilVfx> VeilStyle;
+    void CometImpact(FVector Site);
+    void PlasmaImpact(FVector Site);
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class USupernovaVfx> NovaStyle;
+    void NovaImpact(FVector Site);
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class UMeteorForgeVfx> ForgeStyle;
+    void ForgeImpact(FVector Site);
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class UCryoDischargeVfx> CryoStyle;
+    void CryoImpact(FVector Site);
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
+    TObjectPtr<class UFrozenCircuitVfx> CircuitStyle;
+    TWeakObjectPtr<class UNiagaraComponent> PlasmaHeat, PlasmaCurrent;
+    void DiveImpact(FVector Contact, bool Return = false);
+    float NextDiveSpark = 0;
+    TWeakObjectPtr<class UNiagaraComponent> DiveBody;
+    bool StormVisible = false;
+    float StormStart = 0, NextSky = 0, NextWake = 0;
+    int32 SkyCount = 0, WakeCount = 0;
+    FVector LiftAnchor = FVector::ZeroVector;
+    TWeakObjectPtr<class UNiagaraComponent> StormBody;
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Tempest")
+    TObjectPtr<class UChainDischargeVfx> ChainPresentation;
+    UFUNCTION(NetMulticast, Unreliable)
+    void ChainStrike(FVector_NetQuantize Palm, FVector_NetQuantize Contact, bool HasRelay, FVector_NetQuantize Relay);
+    AWeaveForm *FieldAt(FVector Site, ETechnique Cast) const;
+    void Dispel(ETechnique Cast, FVector Center);
     friend class FSpellReel;
     TArray<FPlayingStroke> Playing;
     void MovementInk(float Dt);
@@ -629,7 +688,7 @@ class UArcaneWeaving : public UActorComponent
     float NextRivalScan = 0;
     bool InSpellFlight = false;
     float PriorBrake = 0, PriorSpeed = 0, PriorAccel = 0;
-    float Walk = 480, Gravity = 1, LastSpend = -10, NextThink = 0, MotionEnd = 0, NextTrail = 0, OrbitEnd = 0,
+    float Walk = 480, Gravity = 1, LastSpend = -10, NextThink = 0, MotionEnd = 0, OrbitEnd = 0,
           Takeoff = 0;
     UPROPERTY(Replicated) int32 Shots = 0;
     bool WasAir = false, HitDash = false, ManualHeld = false;
@@ -674,6 +733,32 @@ class AWeaveForm : public AActor
 
   private:
     void ShowMeteor();
+    void UpdateArcWake(const FVector& Previous);
+    void UpdatePlasmaWake(const FVector& Previous);
+    void UpdateNovaCore();
+    void UpdateCryoWake(const FVector& Previous);
+    friend class UArcaneWeaving;
+    void StartCircuit();
+    void StartBlizzard();
+    void StartVeil(UNiagaraSystem* Cloud);
+    virtual void Destroyed() override;
+    void BuildCircuitWall();
+    void FlashCircuit(bool Pulse);
+    float CircuitFlashTime = -100.f;
+    TArray<FVector> CircuitFeet;
+    TArray<FVector> CircuitTips;
+    int32 CircuitStep = 0;
+    void BeginForgeRain();
+    void UpdateForgeRain(float Progress);
+    UPROPERTY(Transient) TArray<TObjectPtr<class UStaticMeshComponent>> ForgeStones;
+    TArray<FVector> ForgeOrigins, ForgeSites;
+    TArray<float> ForgeSizes;
+    float NextNovaArc = 0;
+    UPROPERTY(Transient) TArray<TObjectPtr<class UNiagaraComponent>> PlasmaRails;
+    UPROPERTY(Transient) TObjectPtr<class UNiagaraComponent> ArcWake;
+    FVector LastArcHead = FVector::ZeroVector;
+    FVector ArcOrigin = FVector::ZeroVector;
+    FVector ArcDirection = FVector::ZeroVector;
     UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> Tail;
     UPROPERTY() TObjectPtr<class UStaticMeshComponent> Rock;
     UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> Warning;

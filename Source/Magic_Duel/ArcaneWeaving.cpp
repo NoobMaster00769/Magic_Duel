@@ -6,6 +6,18 @@
 #include "Engine/StaticMesh.h"
 #include "Camera/CameraComponent.h"
 #include "UObject/ConstructorHelpers.h"
+#include "ChainDischargeVfx.h"
+#include "StormflightVfx.h"
+#include "ThunderDiveVfx.h"
+#include "PlasmaLanceVfx.h"
+#include "SupernovaVfx.h"
+#include "CryoDischargeVfx.h"
+#include "FrozenCircuitVfx.h"
+#include "MeteorForgeVfx.h"
+#include "CometRushVfx.h"
+#include "OrbitArsenalVfx.h"
+#include "GlacialPrisonVfx.h"
+#include "SteamVeilVfx.h"
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameStateBase.h"
@@ -67,6 +79,54 @@ UArcaneWeaving::UArcaneWeaving()
         TEXT("/Game/MyVFX/Tempest/NS_StylizedLightning.NS_StylizedLightning"));
     BodyLightning = Body.Get();
     GroundLightning = StrikeFX.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UChainDischargeVfx> ChainStyle(
+        TEXT("/Game/VFX/Chosen/02_ChainDischarge/DA_ChainLightning.DA_ChainLightning"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/02_ChainDischarge/DA_ChainLightning")))
+        ChainPresentation = ChainStyle.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UStormflightVfx> FlightStyle(
+        TEXT("/Game/VFX/Chosen/17_Stormflight/DA_StormflightLightning.DA_StormflightLightning"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/17_Stormflight/DA_StormflightLightning")))
+        StormStyle = FlightStyle.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UThunderDiveVfx> SlamStyle(
+        TEXT("/Game/VFX/Chosen/18_ThunderDive/DA_DiveLightning.DA_DiveLightning"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/18_ThunderDive/DA_DiveLightning")))
+        DiveStyle = SlamStyle.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UPlasmaLanceVfx> LanceStyle(
+        TEXT("/Game/VFX/Chosen/19_PlasmaLance/DA_PlasmaLightning.DA_PlasmaLightning"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/19_PlasmaLance/DA_PlasmaLightning")))
+        PlasmaStyle = LanceStyle.Get();
+    static ConstructorHelpers::FObjectFinderOptional<USupernovaVfx> NovaSettings(
+        TEXT("/Game/VFX/Chosen/20_Supernova/DA_Supernova.DA_Supernova"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/20_Supernova/DA_Supernova")))
+        NovaStyle = NovaSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UCryoDischargeVfx> CryoSettings(
+        TEXT("/Game/VFX/Chosen/21_CryoDischarge/DA_CryoLightning.DA_CryoLightning"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/21_CryoDischarge/DA_CryoLightning")))
+        CryoStyle = CryoSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UFrozenCircuitVfx> CircuitSettings(
+        TEXT("/Game/VFX/Chosen/22_FrozenCircuit/DA_FrozenCircuit.DA_FrozenCircuit"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/22_FrozenCircuit/DA_FrozenCircuit")))
+        CircuitStyle = CircuitSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UMeteorForgeVfx> ForgeSettings(
+        TEXT("/Game/VFX/Chosen/23_MeteorForge/DA_ForgeRain.DA_ForgeRain"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/23_MeteorForge/DA_ForgeRain")))
+        ForgeStyle = ForgeSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UCometRushVfx> RushSettings(
+        TEXT("/Game/VFX/Chosen/24_CometRush/DA_CometRush.DA_CometRush"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/24_CometRush/DA_CometRush")))
+        RushStyle = RushSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UOrbitArsenalVfx> ArsenalSettings(
+        TEXT("/Game/VFX/Chosen/25_OrbitArsenal/DA_OrbitArsenal.DA_OrbitArsenal"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/25_OrbitArsenal/DA_OrbitArsenal")))
+        ArsenalStyle = ArsenalSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UGlacialPrisonVfx> BlizzardSettings(
+        TEXT("/Game/VFX/Chosen/26_GlacialPrison/DA_Blizzard.DA_Blizzard"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/26_GlacialPrison/DA_Blizzard")))
+        BlizzardStyle = BlizzardSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<USteamVeilVfx> VeilSettings(
+        TEXT("/Game/VFX/Chosen/28_SteamVeil/DA_SteamVeil.DA_SteamVeil"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/28_SteamVeil/DA_SteamVeil")))
+        VeilStyle = VeilSettings.Get();
     static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Fire(TEXT("/Game/MyVFX/Flame/NS_FlameBody.NS_FlameBody"));
     static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Ember(TEXT("/Game/MyVFX/Materials/M_OverlayFlames_Inst.M_OverlayFlames_Inst"));
     static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Ice(TEXT("/Game/MyVFX/Frost/NS_FrostBody.NS_FrostBody"));
@@ -89,11 +149,11 @@ UArcaneWeaving::UArcaneWeaving()
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Basalt(
         TEXT("/Game/CobaltVFXStarter/Meshes/SM_CVX_Rock.SM_CVX_Rock"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Lava(
-        TEXT("/Game/VFX/Chosen/23_MeteorForge/MI_ForgeBasalt.MI_ForgeBasalt"));
+        TEXT("/Game/MyVFX/Spells/Elemental/Instances/MI_Meteor.MI_Meteor"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Warning(
         TEXT("/Game/VFX/Chosen/23_MeteorForge/MI_ForgeWarning.MI_ForgeWarning"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> TailInk(
-        TEXT("/Game/VFX/Chosen/23_MeteorForge/MI_ForgeTail.MI_ForgeTail"));
+        TEXT("/Game/MyVFX/Spells/Elemental/Instances/MI_MeteorWake.MI_MeteorWake"));
     Rules.MeteorTail = TailInk.Object;
     Rules.MeteorMesh = Basalt.Object;
     Rules.MeteorSurface = Lava.Object;
@@ -574,6 +634,11 @@ void UArcaneWeaving::TickComponent(float Dt, ELevelTick Type, FActorComponentTic
     SetMovement();
     PaintInk();
     MovementInk(Dt);
+    UpdateStormflight();
+    UpdateDiveLightning();
+    UpdatePlasmaCharge();
+    UpdateCometWake();
+    UpdateArsenalWind();
     UpdateStrokes(Phase == PhaseType::Countdown || Phase == PhaseType::Finished);
     if (!Mage()->HasAuthority())
         return;

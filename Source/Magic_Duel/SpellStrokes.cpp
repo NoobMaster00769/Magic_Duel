@@ -1,4 +1,5 @@
 #include "ArcaneWeaving.h"
+#include "OrbitArsenalVfx.h"
 #include "MageCharacter.h"
 #include "MageSpellVfx.h"
 #include "Components/StaticMeshComponent.h"
@@ -71,7 +72,10 @@ void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Si
             }
             if (Form && Moment == EInkMoment::Orbit)
             {
-                P.Style.Tilt.Pitch -= Form->Index * 9;
+                if (ArsenalStyle && Spell == ETechnique::OrbitArsenal)
+                    P.Style.Delay += Form->Index * ArsenalStyle->EmergeDelay;
+                else
+                    P.Style.Tilt.Pitch -= Form->Index * 9;
                 P.Style.Size *= 1. - .065 * (Form->Index % 3);
             }
             if (S.Scatter > 0)
@@ -87,7 +91,7 @@ void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Si
             P.Fit = P.Style.Size / Extent;
             if (Extent.Z < .1)
                 P.Fit.Z = 1;
-            P.Birth = (Form ? Form->Birth : Now()) + S.Delay + i * S.Stagger;
+            P.Birth = (Form ? Form->Birth : Now()) + P.Style.Delay + i * S.Stagger;
         }
     }
 }
@@ -122,7 +126,7 @@ void UArcaneWeaving::UpdateStrokes(bool Clear)
             Weight *= 1 + .09f * FMath::Sin(Age * S.Pulse * 2 * PI);
         const FVector Scale = P.Fit * FMath::Lerp(FVector::OneVector, S.EndScale, T) * FMath::Max(.001f, Weight);
         const bool Ride = S.Moment == EInkMoment::Motion;
-        const FVector O = Ride ? Mage()->GetActorLocation() : P.Origin;
+        FVector O = Ride ? Mage()->GetActorLocation() : P.Origin;
         FQuat Basis = Ride ? Mage()->GetActorQuat() : P.Frame;
         if (Ride && (P.Spell == ETechnique::FlashPropulsion || P.Spell == ETechnique::CometRush ||
                      P.Spell == ETechnique::ImpactDrive))
@@ -131,6 +135,24 @@ void UArcaneWeaving::UpdateStrokes(bool Clear)
                 Basis = Mage()->GetActorQuat();
             else if (!Direction.IsNearlyZero())
                 Basis = Direction.Rotation().Quaternion();
+        }
+        if (Ride && P.Spell == ETechnique::Stormflight)
+        {
+            const FVector Velocity = Mage()->GetVelocity();
+            const FVector Lean = Velocity.GetClampedToMaxSize2D(900.f) * .00042;
+            Basis = FQuat::FindBetweenNormals(FVector::UpVector, FVector(Lean.X, Lean.Y, 1).GetSafeNormal());
+        }
+        // Bank the shard along the actual tangent, including on simulated proxies.
+        // The visual lift never moves the authoritative release point.
+        if (S.Moment == EInkMoment::Orbit && P.Spell == ETechnique::OrbitArsenal && ArsenalStyle)
+        {
+            const FVector Radial = (C->GetOwner()->GetActorLocation()-Mage()->GetActorLocation()).GetSafeNormal2D();
+            const float Sweep = FMath::SmoothStep(0.f,.21f,Age);
+            const float Height = Radial.Y*.8f + Radial.X*.6f;
+            Basis = FRotator(ArsenalStyle->BankDegrees*Height - 46.f*(1.f-Sweep),
+                Radial.Rotation().Yaw + (Rules.OrbitDegreesPerSecond >= 0 ? 90. : -90.),0).Quaternion();
+            const FVector Lift = FVector::UpVector*(Height*ArsenalStyle->Lift - 60.f*(1.f-Sweep));
+            O += Lift;
         }
         const FQuat Axis = Basis * FRotator(0, S.Bearing + S.Revolution * Age, 0).Quaternion();
         const FQuat R = Axis * (S.Tilt + S.Spin * Age).Quaternion();

@@ -10,6 +10,9 @@
 #include "../InkRendererTools.h"
 #include "../MageSpellVfx.h"
 #include "NiagaraSystem.h"
+#include "NiagaraEmitter.h"
+#include "NiagaraEmitterHandle.h"
+#include "NiagaraRibbonRendererProperties.h"
 #include "NiagaraComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -77,22 +80,121 @@ bool FWeaveTest::RunTest(const FString &Parameters)
                 auto Mats = UInkRendererTools::InkSlots(Sys, {});
                 TestTrue(*Sys->GetName(), Mats.Num() > 0);
                 for (auto *Mat : Mats)
-                    TestTrue(*Mat->GetName(), Mat->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")));
+                    if (TestNotNull(TEXT("Renderer material"), Mat))
+                        TestTrue(*Mat->GetName(), Mat->GetPathName().StartsWith(
+                            Sys->GetPathName().StartsWith(TEXT("/Game/MyVFX/")) ? TEXT("/Game/MyVFX/") : TEXT("/Game/VFX/Chosen/")));
             };
             for (auto &T : W->Rules.Techniques)
             {
                 const auto *A = W->Art(T.Id);
                 if (!TestNotNull(*T.Label, A))
                     continue;
-                Check(T.Travel ? T.Travel.Get() : T.Burst.Get());
-                Check(A->Charge);
-                if (T.Look)
+                const FString Root = TEXT("/Game/MyVFX/Spells/Elemental/");
+                auto SpellLayer = [&](UNiagaraSystem *System) {
+                    Check(System);
+                    if (System)
+                        TestTrue(*T.Label, System->GetPathName().StartsWith(Root));
+                };
+                SpellLayer(A->Charge);
+                if (T.Id == ETechnique::Stormflight || T.Id == ETechnique::ThunderDive)
                 {
-                    Check(T.Look->Cast.System);
-                    for (auto *Extra : {T.Look->Release.System.Get(), T.Look->Impact.System.Get(),
-                                        T.Look->Field.System.Get(), T.Look->Flight.System.Get()})
-                        if (Extra && Extra->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")))
-                            Check(Extra);
+                    TestTrue(TEXT("No selected sound"), !T.Sound);
+                    // Keep the authored Tempest materials, including Niagara's fallback sprite slot.
+                    TestEqual(TEXT("Sky strike binding"), T.Burst.Get(), W->GroundLightning.Get());
+                    TestEqual(TEXT("Skeletal lightning binding"), T.Travel.Get(), W->BodyLightning.Get());
+                    for (auto* System : {T.Burst.Get(), T.Travel.Get()})
+                    {
+                        if (!TestNotNull(TEXT("Original lightning system"), System))
+                            continue;
+                        TestTrue(TEXT("Authored Tempest folder"), System->GetPathName().StartsWith(TEXT("/Game/MyVFX/Tempest/")));
+                        auto Slots = UInkRendererTools::InkSlots(System, {});
+                        bool HasLightning = false;
+                        for (auto* Mat : Slots)
+                            if (TestNotNull(TEXT("Storm material"), Mat))
+                            {
+                                HasLightning |= Mat->GetPathName() == TEXT("/Game/MyVFX/Materials/M_Lightning.M_Lightning");
+                                TestTrue(*Mat->GetPathName(), Mat->GetPathName().StartsWith(TEXT("/Game/MyVFX/")) ||
+                                    (System == W->GroundLightning.Get() && Mat->GetPathName() ==
+                                     TEXT("/Niagara/DefaultAssets/DefaultSpriteMaterial.DefaultSpriteMaterial")));
+                            }
+                        TestTrue(TEXT("Original lightning material"), HasLightning);
+                    }
+                    if (TestNotNull(TEXT("Flight style"), T.Look.Get()))
+                    {
+                        TestEqual(TEXT("Flight impact binding"), T.Look->Impact.System.Get(), T.Burst.Get());
+                        TestTrue(TEXT("No generic flash or rotating mesh"), !T.Look->Cast.System && !T.Look->FlightMesh &&
+                                 A->Strokes.IsEmpty() && !A->ShowBurst);
+                        auto* Wake = T.Look->Flight.System.Get();
+                        SpellLayer(Wake);
+                        int32 LocalBeams = 0;
+                        if (Wake)
+                            for (const auto& Handle : Wake->GetEmitterHandles())
+                                if (auto* Data = Handle.GetEmitterData(); Data && Data->bLocalSpace && Handle.GetIsEnabled())
+                                    for (auto* Renderer : Data->GetRenderers())
+                                        if (auto* Ribbon = Cast<UNiagaraRibbonRendererProperties>(Renderer);
+                                            Ribbon && Ribbon->GetIsEnabled() && Ribbon->Material)
+                                            ++LocalBeams;
+                        TestTrue(TEXT("Two local wake ribbons"), LocalBeams >= 2);
+                    }
+                    continue;
+                }
+                SpellLayer(T.Burst);
+                if (T.Travel)
+                    SpellLayer(T.Travel);
+                if (TestNotNull(TEXT("Spell style"), T.Look.Get()))
+                {
+                    SpellLayer(T.Look->Cast.System);
+                    TestEqual(TEXT("Impact binding"), T.Look->Impact.System.Get(), T.Burst.Get());
+                    if (T.Id == ETechnique::ArcBolt)
+                    {
+                        // Arc Bolt moves a separate head and fits a lightning channel behind it.
+                        TestNotNull(TEXT("Arc Bolt projectile head"), T.Travel.Get());
+                        TestEqual(TEXT("Arc Bolt head binding"), T.Travel.Get(), A->Travel.Get());
+                        TestEqual(TEXT("Arc Bolt channel style"), T.Look.Get(), A->Look.Get());
+                        auto *Channel = T.Look->Flight.System.Get();
+                        if (TestNotNull(TEXT("Lightning channel"), Channel))
+                        {
+                            TestTrue(TEXT("Independent lightning"), Channel != T.Travel.Get() && Channel->GetPathName().StartsWith(Root));
+                            int32 Ribbons = 0;
+                            for (const auto &Handle : Channel->GetEmitterHandles())
+                            {
+                                auto *Data = Handle.GetEmitterData();
+                                if (!Handle.GetIsEnabled() || !Data)
+                                    continue;
+                                for (auto *Renderer : Data->GetRenderers())
+                                    if (auto *Ribbon = Cast<UNiagaraRibbonRendererProperties>(Renderer);
+                                        Ribbon && Ribbon->GetIsEnabled() && Ribbon->Material &&
+                                        Ribbon->Material->GetPathName().StartsWith(TEXT("/Game/MyVFX/")))
+                                    {
+                                        ++Ribbons;
+                                        break;
+                                    }
+                            }
+                            TestTrue(TEXT("Two enabled lightning emitters with authored ribbon materials"), Ribbons >= 2);
+                        }
+                    }
+                    else
+                        TestEqual(TEXT("Travel binding"), T.Look->Flight.System.Get(), T.Travel.Get());
+                }
+                if (T.Id == ETechnique::MeteorForge && TestNotNull(TEXT("Meteor wake"), T.Travel.Get()))
+                {
+                    TestEqual(TEXT("Five active wake layers"), T.Travel->GetEmitterHandles().Num(), 5);
+                    TSet<FString> Slots;
+                    for (auto *Mat : UInkRendererTools::InkSlots(T.Travel.Get(), {}))
+                        if (Mat)
+                            Slots.Add(Mat->GetName());
+                    for (const TCHAR *Name : {TEXT("MI_ForgeFlame"), TEXT("MI_Smoke"), TEXT("MI_Flame"), TEXT("MI_Gale")})
+                        TestTrue(Name, Slots.Contains(Name));
+                }
+                if (T.Id == ETechnique::IceLance || T.Id == ETechnique::FrostNova ||
+                    T.Id == ETechnique::Encroach || T.Id == ETechnique::Shatter)
+                {
+                    TSet<FString> Slots;
+                    for (auto *Mat : UInkRendererTools::InkSlots(T.Burst.Get(), {}))
+                        if (Mat)
+                            Slots.Add(Mat->GetName());
+                    TestTrue(TEXT("Ice spike material"), Slots.Contains(TEXT("MI_Ice")));
+                    TestTrue(TEXT("Ground fractures"), Slots.Contains(TEXT("M_Frost_Fissure")));
                 }
                 TestTrue(TEXT("No selected sound"), !T.Sound);
             }
@@ -372,6 +474,36 @@ bool FWeaveTest::RunTest(const FString &Parameters)
             W->Command(C::Bot);
             if (!TestNotNull(TEXT("Bot"), W->Other()))
                 return true;
+            {
+                using T = ETechnique;
+                const FVector Site = M->GetActorLocation() + FVector(0,0,400);
+                auto Spawn = [&](UArcaneWeaving *Owner, T Id, EFormKind Kind, FVector Pos) {
+                    auto *F = World->SpawnActor<AWeaveForm>();
+                    F->Init(Owner, Id, Kind, Pos, 3.f);
+                    return F;
+                };
+                auto *Fog = Spawn(W->Other(), T::SteamVeil, EFormKind::Field, Site);
+                auto *Heat = Spawn(W->Other(), T::InfernoField, EFormKind::Field, Site);
+                auto *Own = Spawn(W, T::InfernoField, EFormKind::Field, Site);
+                auto *Net = Spawn(W, T::FrozenCircuit, EFormKind::Field, Site + FVector(200,0,0));
+                TestNull(TEXT("Pressure is range limited"), W->FieldAt(Site + FVector(1200,0,0), T::Repulse));
+                TestTrue(TEXT("Chain can prime own circuit"), W->FieldAt(Site, T::ChainDischarge) == Net);
+                TestNull(TEXT("Cannot prime enemy circuit"), W->Other()->FieldAt(Site, T::ChainDischarge));
+                TestTrue(TEXT("Snare selects nearest owned hazard"), W->FieldAt(Site, T::Grasp) == Own);
+                W->Dispel(T::Repulse, Site);
+                TestTrue(TEXT("Wind clears fog only"), !IsValid(Fog) && IsValid(Heat));
+                W->Dispel(T::FrostNova, Site);
+                TestTrue(TEXT("Nova quenches enemy fire only"), !IsValid(Heat) && IsValid(Own));
+                Net->Destroy();
+                Own->Destroy();
+                auto *Ice = Spawn(W, T::IceLance, EFormKind::Bolt, Site);
+                auto *Fire = Spawn(W->Other(), T::Fireball, EFormKind::Bolt, Site + FVector(155,0,0));
+                auto *Friend = Spawn(W, T::Fireball, EFormKind::Bolt, Site + FVector(75,0,0));
+                Ice->Velocity = FVector(2800,0,0);
+                Ice->Simulate(.1f);
+                TestTrue(TEXT("Opposing bolts cancel across a long frame"), !IsValid(Ice) && !IsValid(Fire) && IsValid(Friend));
+                Friend->Destroy();
+            }
             W->Other()->NextThink = W->Now() + 200;
             W->Other()->Bot = false;
             W->Other()->Enter(P::Neutral);

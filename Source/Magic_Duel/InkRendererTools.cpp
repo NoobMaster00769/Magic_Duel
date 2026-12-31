@@ -67,6 +67,7 @@ TArray<UMaterialInterface *> UInkRendererTools::InkSlots(UNiagaraSystem *System,
         return Found;
     const bool Apply = !Replacements.IsEmpty() &&
         (System->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")) ||
+         System->GetPathName().StartsWith(TEXT("/Game/MyVFX/Spells/Elemental/")) ||
          System->GetPathName() == TEXT("/Game/MyVFX/Air/NS_AirCharge.NS_AirCharge") ||
          System->GetPathName() == TEXT("/Game/MyVFX/Frost/NS_FrostBody.NS_FrostBody"));
     auto Visit = [&](UMaterialInterface *M) -> UMaterialInterface * {
@@ -148,7 +149,9 @@ TArray<UMaterialInterface *> UInkRendererTools::InkSlots(UNiagaraSystem *System,
 
 bool UInkRendererTools::BorrowEmitter(UNiagaraSystem *Target, UNiagaraSystem *Source, FName Layer, FName Alias)
 {
-    if (!Source || !Target || Target == Source || !Target->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")))
+    if (!Source || !Target || Target == Source ||
+        (!Target->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")) &&
+         !Target->GetPathName().StartsWith(TEXT("/Game/MyVFX/Spells/Elemental/"))))
         return false;
     for (const auto &H : Target->GetEmitterHandles())
         if (H.GetName() == Alias)

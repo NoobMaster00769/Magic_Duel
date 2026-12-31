@@ -1,6 +1,8 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "ArcaneWeaving.h"
+#include "OrbitArsenalVfx.h"
+#include "ArcBoltLightning.h"
 #include "DrawDebugHelpers.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -20,6 +22,7 @@
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "TimerManager.h"
 #include "Sound/SoundBase.h"
 
 using Tech = ETechnique;
@@ -89,7 +92,9 @@ void AWeaveForm::ShowMeteor()
         for (int i = 0; i < Rock->GetNumMaterials(); ++i)
             Rock->SetMaterial(i, Rules.MeteorSurface);
     }
-    if (!Rules.UseParticleTrail && Rules.MeteorTail && Rules.TailLength > 0)
+    if (Source->ForgeStyle)
+        BeginForgeRain();
+    else if (!Rules.UseParticleTrail && Rules.MeteorTail && Rules.TailLength > 0)
     {
         Tail = UMaterialInstanceDynamic::Create(Rules.MeteorTail, this);
         const FVector Upstream = (GetActorLocation() - Goal).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
@@ -114,6 +119,45 @@ void AWeaveForm::ShowMeteor()
         Warning = Disc->CreateDynamicMaterialInstance(0, Rules.WarningMaterial);
     }
 }
+void AWeaveForm::UpdateArcWake(const FVector& Previous)
+{
+    const auto* Style = Source->Art(Id);
+    if (!Style || !Style->ShowTravel || !Style->Look || !Style->Look->Flight.System ||
+        Style->Look->Flight.System == Style->Travel)
+        return;
+
+    const auto& Look = *Style->Look;
+    const FVector Head = GetActorLocation();
+    if (!IsValid(ArcWake))
+    {
+        ArcOrigin = Previous;
+        if (!HasAuthority())
+        {
+            // Initial replication may arrive part way through the shot.
+            if (auto* Caster = Cast<AMageCharacter>(GetOwner()))
+                Caster->GetCastingHandOrigin(Look, GetActorForwardVector(), ArcOrigin);
+        }
+    }
+    else if (!Head.Equals(Previous, .5) && FVector::DotProduct(Head - Previous, ArcDirection) < 0.)
+    {
+        // A reflected projectile begins a new channel at the turn.
+        ArcOrigin = Previous;
+    }
+    FVector Delta = Head - ArcOrigin;
+    if (Delta.SizeSquared() < 1.)
+        return;
+    ArcDirection = Delta.GetSafeNormal();
+    const FVector TailPoint = Head - Delta.GetClampedToMaxSize(4.f * FMath::Clamp(Look.LineSpacing, 60.f, 600.f));
+    if (!IsValid(ArcWake))
+        ArcWake = ArcBoltLightning::Strike(*this, Look.Flight.System, TailPoint, Head, Look.Flight.Scale);
+    else
+    {
+        ArcBoltLightning::Fit(*ArcWake, TailPoint, Head, Look.Flight.Scale);
+        if (ArcWake->IsComplete())
+            ArcWake->Activate(true);
+    }
+}
+
 void AWeaveForm::Tick(float Dt)
 {
     Super::Tick(Dt);
@@ -135,14 +179,17 @@ void AWeaveForm::Tick(float Dt)
     if (!Shown)
     {
         Shown = true;
+        if (Id == Tech::FrozenCircuit && Kind == EFormKind::Field)
+        {
+            BuildCircuitWall();
+            if (GetNetMode() != NM_DedicatedServer)
+                StartCircuit();
+        }
         if (Kind == EFormKind::Meteor && GetNetMode() != NM_DedicatedServer)
             ShowMeteor();
         auto *System = T.Travel.Get();
         if (!System && T.Look)
             System = (Kind == EFormKind::Field ? T.Look->Field.System : T.Look->Flight.System).Get();
-        // Edited Hellfire now contains only flame wisps, smoke and embers.
-        if (Kind == EFormKind::Meteor && !Source->Art(Id) && !Source->Rules.UseParticleTrail)
-            System = nullptr;
         if (const auto *Style = Source->Art(Id); Style && Style->UseStrokes)
         {
             Source->DrawStrokes(Id,
@@ -155,21 +202,33 @@ void AWeaveForm::Tick(float Dt)
         }
         if (Kind == EFormKind::Trail)
             System = nullptr;
+        if (System && Id == Tech::OrbitArsenal && Kind == EFormKind::Bolt && Source->ArsenalStyle &&
+            GetNetMode() != NM_DedicatedServer)
+        {
+            const auto& Style = *Source->ArsenalStyle;
+            if (Style.Flight && Style.FlightScale > 0)
+                if (auto* TailFX = UNiagaraFunctionLibrary::SpawnSystemAttached(Style.Flight, RootComponent,
+                    NAME_None,FVector(-45,0,0),FRotator::ZeroRotator,EAttachLocation::KeepRelativeOffset,true))
+                {
+                    TailFX->SetRelativeScale3D(FVector(Style.FlightScale));
+                    TailFX->ComponentTags.Add(TEXT("ArsenalLance"));
+                }
+            if (Style.Pressure && Style.LaunchScale>0)
+                UNiagaraFunctionLibrary::SpawnSystemAtLocation(this,Style.Pressure,GetActorLocation(),
+                    GetActorRotation(),FVector(Style.LaunchScale));
+        }
+        if (Id == Tech::SteamVeil && System && Source->VeilStyle && GetNetMode() != NM_DedicatedServer)
+        {
+            StartVeil(System);
+            System = nullptr;
+        }
+        // Trail emitters sample the actual rock transform, including drops under cover.
         if (System && GetNetMode() != NM_DedicatedServer)
             if (auto *FX = UNiagaraFunctionLibrary::SpawnSystemAttached(System, RootComponent, NAME_None,
                                                                         FVector::ZeroVector, FRotator::ZeroRotator,
                                                                         EAttachLocation::KeepRelativeOffset, true))
                 if (auto *Art = Source->Art(Id))
                     FX->SetRelativeScale3D(FVector(Art->TravelScale));
-        if (Id == Tech::SteamVeil && System && GetNetMode() != NM_DedicatedServer)
-        {
-            // Separate the two vapour banks to leave the middle of the field readable.
-            for (float Side : {-1.f, 1.f})
-                if (auto *Bank = UNiagaraFunctionLibrary::SpawnSystemAttached(
-                        System, RootComponent, NAME_None, FVector(0, Side * Radius * .55, 27), FRotator::ZeroRotator,
-                        EAttachLocation::KeepRelativeOffset, true))
-                    Bank->SetRelativeScale3D(FVector(Source->Art(Id) ? Source->Art(Id)->TravelScale * .72f : .7f));
-        }
         if (Kind == EFormKind::Prison)
         {
             for (int i = 0; i < 8; ++i)
@@ -182,11 +241,15 @@ void AWeaveForm::Tick(float Dt)
                 Box->SetCollisionProfileName(TEXT("BlockAllDynamic"));
                 Box->RegisterComponent();
             }
+            if (GetNetMode() != NM_DedicatedServer)
+                StartBlizzard();
         }
     }
     if (Rock || Tail || Warning)
     {
         const float Progress = FMath::Clamp((Source->Now() - Birth) / FMath::Max(.01f, Expires - Birth), 0.f, 1.f);
+        if (!ForgeStones.IsEmpty() && Source->ForgeStyle)
+            UpdateForgeRain(Progress);
         if (Tail)
             Tail->SetScalarParameterValue(TEXT("Progress"), Progress);
         if (Rock)
@@ -199,8 +262,26 @@ void AWeaveForm::Tick(float Dt)
         if (Warning)
             Warning->SetScalarParameterValue(TEXT("Progress"), Progress);
     }
+    if (Id == Tech::Supernova && Kind == EFormKind::Field && GetNetMode() != NM_DedicatedServer)
+        UpdateNovaCore();
+    const FVector Prior = HasAuthority() ? GetActorLocation() : LastArcHead;
     if (HasAuthority())
         Simulate(Dt);
+    if (!IsActorBeingDestroyed() && Id == Tech::ArcBolt && Kind == EFormKind::Bolt && GetNetMode() != NM_DedicatedServer)
+    {
+        UpdateArcWake(Prior);
+        LastArcHead = GetActorLocation();
+    }
+    if (!IsActorBeingDestroyed() && Id == Tech::PlasmaLance && Kind == EFormKind::Bolt && GetNetMode() != NM_DedicatedServer)
+    {
+        UpdatePlasmaWake(Prior);
+        LastArcHead = GetActorLocation();
+    }
+    if (!IsActorBeingDestroyed() && Id == Tech::CryoDischarge && Kind == EFormKind::Bolt && GetNetMode() != NM_DedicatedServer)
+    {
+        UpdateCryoWake(Prior);
+        LastArcHead = GetActorLocation();
+    }
     if (IsActorBeingDestroyed() || !Source->Rules.DebugShapes)
         return;
     FColor C = (T.Schools & 8)   ? FColor::Cyan
@@ -268,8 +349,47 @@ void AWeaveForm::Simulate(float Dt)
         FVector End = P + Velocity * Dt;
         FHitResult Result;
         FCollisionQueryParams Params(NAME_None, false, GetOwner());
-        if (GetWorld()->SweepSingleByChannel(Result, P, End, FQuat::Identity, ECC_Visibility,
-                                             FCollisionShape::MakeSphere(FMath::Max(1.f, Radius)), Params))
+        const bool Blocked = GetWorld()->SweepSingleByChannel(Result, P, End, FQuat::Identity, ECC_Visibility,
+                                             FCollisionShape::MakeSphere(FMath::Max(1.f, Radius)), Params);
+        // Sweep just the distance travelled before the first solid impact. Each bolt tests
+        // the other's current position when it ticks, including shots that crossed last frame.
+        if (Source->Rules.OpposedShotsCancel && (T.Schools & 12) && IsValid(Enemy))
+        {
+            AWeaveForm *First = nullptr;
+            double Closest = Blocked ? Result.Time : 1.;
+            const FVector Step = End - P;
+            const double LenSq = Step.SizeSquared();
+            for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
+            {
+                if (It->Kind != EFormKind::Bolt || !IsValid(It->Source) || It->Source->Mage() != Enemy ||
+                    It->Expires <= Time || !It->Source->Rules.OpposedShotsCancel)
+                    continue;
+                const int OtherSchools = It->Source->Def(It->Id).Schools;
+                if (!(((T.Schools & 4) && (OtherSchools & 8)) || ((T.Schools & 8) && (OtherSchools & 4))))
+                    continue;
+                const FVector Offset = P - It->GetActorLocation();
+                const double C = Offset.SizeSquared() - FMath::Square(double(Radius + It->Radius));
+                const double B = FVector::DotProduct(Offset, Step);
+                const double Disc = B * B - LenSq * C;
+                if (C > 0 && (B >= 0 || LenSq < UE_SMALL_NUMBER || Disc < 0))
+                    continue;
+                const double Entry = C <= 0 ? 0 : (-B - FMath::Sqrt(Disc)) / LenSq;
+                if (Entry >= 0 && Entry <= Closest)
+                {
+                    First = *It;
+                    Closest = Entry;
+                }
+            }
+            if (First)
+            {
+                const FVector Contact = (P + Step * Closest + First->GetActorLocation()) * .5;
+                Source->Cue(Tech::ThermalShock, Contact);
+                First->Destroy();
+                Destroy();
+                return;
+            }
+        }
+        if (Blocked)
         {
             if (auto *Wall = Cast<AWeaveForm>(Result.GetActor()))
             {
@@ -300,7 +420,7 @@ void AWeaveForm::Simulate(float Dt)
     else if (Kind == EFormKind::Meteor)
     {
         const FVector Contact = Goal + FVector::UpVector * Source->Rules.RockRadius * .67;
-        SetActorLocation(FMath::Lerp(Start, Contact, A * (.23f + .77f * A)));
+        SetActorLocation(FMath::Lerp(Start, Contact, A * (.64f + .36f * A)));
         if (A >= 1)
         {
             Source->Impact(Id, Goal);
