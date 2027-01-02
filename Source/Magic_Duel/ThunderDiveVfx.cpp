@@ -1,4 +1,5 @@
 #include "ThunderDiveVfx.h"
+#include "FusionWind.h"
 #include "ArcaneWeaving.h"
 #include "MageCharacter.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -66,6 +67,8 @@ void UArcaneWeaving::UpdateDiveLightning()
         Spark->AttachToComponent(Mesh, FAttachmentTransformRules::KeepWorldTransform, Bone);
         Spark->SetRelativeLocation(FVector::ZeroVector);
         FadeDive(Spark, V.SparkInterval * 1.2f);
+        if (!i)
+            FusionWind::Gust(Entry->Look, M, Hand, Tail - Hand, V.SparkInterval);
     }
 }
 
@@ -144,6 +147,8 @@ void UArcaneWeaving::DiveImpact(FVector Contact, bool Return)
         const float W = V.ArcWidth * FMath::FRandRange(.72f,1.f) * (Return ? .57f : 1.f);
         Arc(Root, Split, W, V.ArcLife);
         Arc(Split, End, W*.72f, V.ArcLife*.82f);
+        if (!Return && i % 2 == 0)
+            FusionWind::Gust(Entry->Look, M, Split, End - Split + Z * 45., V.ArcLife, 1.35f);
         if (!Return)
             Arc(Split, Split + Out*Radius*.22 + Side*FMath::FRandRange(-74.f,74.f) +
                 Z * V.KickHeight * FMath::FRandRange(.22f,1.f), W*V.ForkWidth, V.ArcLife*.65f);

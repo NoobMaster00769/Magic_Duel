@@ -1,4 +1,5 @@
 #include "StormflightVfx.h"
+#include "FusionWind.h"
 #include "ArcaneWeaving.h"
 #include "MageCharacter.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -49,6 +50,10 @@ void UArcaneWeaving::UpdateStormflight()
     if (Launch)
     {
         StormVisible = true;
+        if (WarmWind && Mesh)
+            FusionWind::StopAfter(UNiagaraFunctionLibrary::SpawnSystemAttached(WarmWind, Mesh, NAME_None,
+                FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, true),
+                FMath::Min(Flight - Time, ArtEntry->BurstWindow));
         StormStart = NextSky = NextWake = Time;
         SkyCount = WakeCount = 0;
         LiftAnchor = Center - Z * 88;
@@ -123,6 +128,9 @@ void UArcaneWeaving::UpdateStormflight()
             Spark->AttachToComponent(Mesh, FAttachmentTransformRules::KeepWorldTransform, Socket);
             Spark->SetRelativeLocation(FVector::ZeroVector);
             ExpireStormPart(Spark, V.WakeLife);
+            // Trace the charged slipstream along the actual limb-to-bolt vector.
+            if (i == 0)
+                FusionWind::Gust(ArtEntry->Look, M, LimbSite, Tip - LimbSite, V.WakeInterval * 1.2f);
         }
     }
     ++WakeCount;

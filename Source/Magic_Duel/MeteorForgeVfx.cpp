@@ -1,4 +1,5 @@
 #include "MeteorForgeVfx.h"
+#include "FusionWind.h"
 #include "ArcaneWeaving.h"
 #include "MageCharacter.h"
 #include "Components/StaticMeshComponent.h"
@@ -22,6 +23,7 @@ void AWeaveForm::BeginForgeRain()
     FCollisionQueryParams Q(SCENE_QUERY_STAT(ForgeFloor),false,GetOwner());
     Q.AddIgnoredActor(Source->Rival.Get());
     const FVector Fall = GetActorLocation()-Goal;
+    FusionWind::Carry(Art->Look, RootComponent, FVector::ZeroVector, Fall, Source->Def(Id).Duration);
     for (int i=0; i<Count; ++i)
     {
         const float Size = V.FragmentScale*Stream.FRandRange(.64f,1.12f);
@@ -77,12 +79,22 @@ void AWeaveForm::UpdateForgeRain(float Progress)
         if (!Stone->IsVisible())
         {
             Stone->SetVisibility(true);
+            FusionWind::Carry(Source->Def(Id).Look, Stone, Stone->GetStaticMesh()->GetBounds().Origin,
+                              ForgeOrigins[i] - Site, Source->Def(Id).Duration, Size);
+            Source->PyreLayer(Id,Stone->GetStaticMesh()->GetBounds().Origin,Stone,Size);
             if (auto* Wake = UNiagaraFunctionLibrary::SpawnSystemAttached(Source->Def(Id).Travel,Stone,NAME_None,
                 FVector::ZeroVector,FRotator::ZeroRotator,EAttachLocation::KeepRelativeOffset,true))
-                Wake->SetWorldScale3D(FVector(Size));
+                {
+                    // Send the air stream and the luminous wake up the actual entry path.
+                    const FRotator Draft = FRotationMatrix::MakeFromZ(ForgeOrigins[i]-Site).Rotator();
+                    Wake->SetWorldRotation(Draft);
+                    Wake->SetWorldScale3D(FVector(Size,Size,Size*(1.f+V.EntrySlope)));
+                }
         }
         if (Time >= 1.f)
         {
+            Source->PyreLayer(Id,Site,nullptr,Size*.7f);
+            FusionWind::Gust(Source->Def(Id).Look, this, Site, Site - Goal + FVector(0,0,115), .12f, Size);
             if (V.Burst)
                 UNiagaraFunctionLibrary::SpawnSystemAtLocation(this,V.Burst,Site,FRotator::ZeroRotator,FVector(Size*1.75f));
             TArray<USceneComponent*> Trails;

@@ -1,6 +1,8 @@
 #include "AbilitySystemComponent.h"
+#include "FusionWind.h"
 #include "AbilitySystemGlobals.h"
 #include "ArcaneWeaving.h"
+#include "PyreLight.h"
 #include "OrbitArsenalVfx.h"
 #include "ArcBoltLightning.h"
 #include "DrawDebugHelpers.h"
@@ -197,6 +199,12 @@ void AWeaveForm::Tick(float Dt)
                                 : Kind == EFormKind::Trail ? EInkMoment::Trail
                                                            : EInkMoment::Body,
                                 GetActorLocation(), this);
+            if (Style->ShowTravel && Id == Tech::OrbitArsenal && GetNetMode() != NM_DedicatedServer)
+            {
+                const FVector Back = Kind == EFormKind::Orbit
+                    ? FVector::UpVector : -GetActorForwardVector();
+                FusionWind::Carry(Style->Look, RootComponent, FVector::ZeroVector, Back, Kind == EFormKind::Orbit ? T.Duration : .44f);
+            }
             if (!Style->ShowTravel)
                 System = nullptr;
         }
@@ -221,6 +229,67 @@ void AWeaveForm::Tick(float Dt)
         {
             StartVeil(System);
             System = nullptr;
+        }
+        if (System && GetNetMode() != NM_DedicatedServer)
+        {
+            if (Id == Tech::Fireball)
+                PyreLight::Glow(*this, RootComponent, FVector::ZeroVector, 31.f, 355.f);
+            else if (Id == Tech::FlameSurge || Id == Tech::InfernoField)
+            {
+                const bool Field = Id == Tech::InfernoField;
+                for (float Side : {-1.f, 1.f})
+                    PyreLight::Glow(*this, RootComponent, FVector(0, Side * Radius * (Field ? .69f : .46f), Field ? 91 : 0),
+                                    Field ? 39.f : 18.f, Field ? 380.f : 290.f);
+            }
+            if (Id == Tech::Fireball || Id == Tech::PlasmaLance)
+                Source->PyreLayer(Id, FVector::ZeroVector, RootComponent);
+            else if (Id == Tech::FlameSurge)
+            {
+                // A single broad wake behind the moving crest.
+                Source->PyreLayer(Id, FVector(-32,0,-59), RootComponent);
+            }
+            else if (Id == Tech::InfernoField)
+            {
+                // Continuous fire lives on the field surface. These short, field-owned
+                // accents move between the rim and the hot pockets inside it.
+                const float Remaining = Expires - Source->Now();
+                FRandomStream Heat(FMath::RoundToInt(Birth*1000.f));
+                // Stagger short runs of flame along the rim as the ground ignites.
+                for (int32 i = 0; i < 9; ++i)
+                {
+                    const float Yaw = 40.f * i + Heat.FRandRange(-14.f,14.f);
+                    const FVector Edge = FRotator(0,Yaw,0).Vector() * Radius * Heat.FRandRange(.81f,.95f);
+                    const float Strength = Heat.FRandRange(.97f,1.62f);
+                    FTimerHandle Ignite;
+                    GetWorldTimerManager().SetTimer(Ignite, FTimerDelegate::CreateWeakLambda(this,[this,Edge,Strength] {
+                        if (IsValid(Source))
+                            Source->PyreLayer(Id,Edge,RootComponent,Strength,.41f);
+                    }), .1f + Heat.FRandRange(.015f,.19f), false);
+                }
+                float At = .39f;
+                float Angle = Heat.FRandRange(0.f,360.f);
+                for (int32 i = 0; i < 30 && At < Remaining-.46f; ++i)
+                {
+                    Angle += Heat.FRandRange(67.f,169.f);
+                    const bool Rim = i%3 != 1;
+                    const float Power = Rim ? Heat.FRandRange(1.31f,1.98f) : Heat.FRandRange(.34f,.61f);
+                    const FVector Offset = FRotator(0,Angle,0).Vector() * Radius *
+                        (Rim ? Heat.FRandRange(.82f,.937f) : Heat.FRandRange(.19f,.68f));
+                    FTimerHandle Timer;
+                    GetWorldTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(this,[this,Offset,Power,Rim] {
+                        if (!IsValid(Source)) return;
+                        Source->PyreLayer(Id,Offset,RootComponent,Power,Rim ? .42f : .15f);
+                        if (Rim && Source->Def(Id).Burst)
+                            if (auto* Flash = UNiagaraFunctionLibrary::SpawnSystemAttached(Source->Def(Id).Burst,
+                                RootComponent,NAME_None,Offset+FVector(0,0,47),FRotator::ZeroRotator,
+                                EAttachLocation::KeepRelativeOffset,true))
+                                Flash->SetRelativeScale3D(FVector(Power*.66f));
+                    }),At,false);
+                    At += Heat.FRandRange(.083f,.169f);
+                }
+            }
+            else if (Id == Tech::ThermalShock || Id == Tech::Supernova)
+                Source->PyreLayer(Id,FVector(0,0,38),RootComponent);
         }
         // Trail emitters sample the actual rock transform, including drops under cover.
         if (System && GetNetMode() != NM_DedicatedServer)

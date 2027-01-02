@@ -1,4 +1,5 @@
 #include "CometRushVfx.h"
+#include "FusionWind.h"
 #include "ArcaneWeaving.h"
 #include "MageCharacter.h"
 #include "NiagaraComponent.h"
@@ -34,7 +35,16 @@ void UArcaneWeaving::UpdateCometWake()
             Root->GetComponentTransform().InverseTransformVectorNoScale(-Aim().GetSafeNormal2D()*RushStyle->TailOffset),
             FRotator::ZeroRotator,EAttachLocation::KeepRelativeOffset,false,true,ENCPoolMethod::None,false);
         if (CometWake.IsValid())
+        {
+            CometWake->SetWorldRotation(Aim().GetSafeNormal2D().Rotation());
             CometWake->SetRelativeScale3D(FVector(Entry->TravelScale));
+            FusionWind::Carry(Entry->Look, CometWake.Get(), FVector::ZeroVector,
+                              -CometWake->GetForwardVector(), Active().Duration);
+            // Split the burning wake around the wind channel, then reunite at impact.
+            for (const float Side : {-1.f,1.f})
+                PyreLayer(ETechnique::CometRush,FVector(0,Side*RushStyle->TailOffset*.58f,-18),
+                          CometWake.Get(),.72f,Active().Duration);
+        }
     }
 }
 
@@ -52,10 +62,12 @@ void UArcaneWeaving::CometImpact(FVector Site)
     {
         const FVector BurstSite = Site + (Forward*(i ? .52 : 1.) + Side*i*.7)*V.Reach;
         FTimerHandle Timer;
-        GetWorld()->GetTimerManager().SetTimer(Timer,FTimerDelegate::CreateWeakLambda(this,[this,BurstSite,i] {
+        GetWorld()->GetTimerManager().SetTimer(Timer,FTimerDelegate::CreateWeakLambda(this,[this,BurstSite,i,Site] {
             if (!RushStyle || !RushStyle->Fireburst || RushStyle->FireScale <= 0 ||
                 Phase==EWeavePhase::Countdown || Phase==EWeavePhase::Finished)
                 return;
+            FusionWind::Gust(Def(ETechnique::CometRush).Look, this, BurstSite,
+                             BurstSite - Site + FVector(0,0,53), .125f, .76f);
             UNiagaraFunctionLibrary::SpawnSystemAtLocation(this,RushStyle->Fireburst,BurstSite,FRotator::ZeroRotator,
                 FVector(RushStyle->FireScale*(i ? .74f : 1.f)));
         }), i ? V.FollowThrough : .012f,false);

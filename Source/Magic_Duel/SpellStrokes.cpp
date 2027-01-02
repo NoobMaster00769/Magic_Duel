@@ -1,13 +1,40 @@
 #include "ArcaneWeaving.h"
 #include "OrbitArsenalVfx.h"
 #include "MageCharacter.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
+#include "TimerManager.h"
 #include "MageSpellVfx.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+namespace
+{
+const FName WindLife(TEXT("WindLife"));
+const FName FreezeFront(TEXT("FreezeFront"));
+const FName BurnCoverage(TEXT("BurnCoverage"));
+}
 
 void UArcaneWeaving::MotionInk_Implementation(ETechnique Spell)
 {
+    if ((Spell == ETechnique::ImpactDrive || Spell == ETechnique::Ascension) && WarmWind &&
+        GetNetMode() != NM_DedicatedServer)
+    {
+        if (const auto* Style = Art(Spell); Style && Style->ShowTravel)
+            if (auto* Wake = UNiagaraFunctionLibrary::SpawnSystemAttached(WarmWind, Mage()->GetMesh(), NAME_None,
+                FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, true, true,
+                ENCPoolMethod::None, false))
+            {
+                Wake->SetRelativeScale3D(FVector(Style->TravelScale));
+                Wake->AdvanceSimulation(4, 1.f / 60.f);
+                FTimerHandle End;
+                GetWorld()->GetTimerManager().SetTimer(End,
+                    FTimerDelegate::CreateWeakLambda(Wake, [Wake]() { Wake->Deactivate(); }), Style->BurstWindow, false);
+            }
+    }
     DrawStrokes(Spell, EInkMoment::Motion, Mage()->GetActorLocation());
 }
 
@@ -38,7 +65,10 @@ void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Si
         const FVector Extent = (S.Mesh->GetBounds().BoxExtent * 2).ComponentMax(FVector(.01));
         for (int32 i = 0; i < FMath::Clamp(S.Copies, 1, 16) && Playing.Num() < 128; ++i)
         {
-            auto *C = NewObject<UStaticMeshComponent>(Form ? static_cast<AActor *>(Form) : Mage());
+            // Opt in per material. Keep heat attached while the form lives, then cool in place.
+            float Coverage = 0;
+            const bool Burn = S.Surface->GetScalarParameterValue(FHashedMaterialParameterInfo(BurnCoverage), Coverage);
+            auto *C = NewObject<UStaticMeshComponent>(Form && !Burn ? static_cast<AActor *>(Form) : Mage());
             C->SetMobility(EComponentMobility::Movable);
             C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
             C->SetGenerateOverlapEvents(false);
@@ -48,6 +78,24 @@ void UArcaneWeaving::DrawStrokes(ETechnique Spell, EInkMoment Moment, FVector Si
             C->SetStaticMesh(S.Mesh);
             for (int32 j = 0; j < C->GetNumMaterials(); ++j)
                 C->SetMaterial(j, S.Surface);
+            if ((Spell == ETechnique::Encroach || Spell == ETechnique::FrostNova) &&
+                S.Surface->GetScalarParameterValue(FHashedMaterialParameterInfo(FreezeFront), Coverage))
+            {
+                C->CreateDynamicMaterialInstance(0, S.Surface);
+                C->ComponentTags.Add(FreezeFront);
+            }
+            else if (S.Surface->GetScalarParameterValue(FHashedMaterialParameterInfo(WindLife), Coverage))
+            {
+                C->CreateDynamicMaterialInstance(0, S.Surface);
+                C->ComponentTags.Add(WindLife);
+                C->SetBoundsScale(2.5f);
+            }
+            else if (Burn)
+            {
+                C->CreateDynamicMaterialInstance(0, S.Surface);
+                if (Form)
+                    C->ComponentTags.Add(BurnCoverage);
+            }
             C->SetVisibility(false);
             if (Form)
                 C->SetupAttachment(Form->GetRootComponent());
@@ -122,9 +170,30 @@ void UArcaneWeaving::UpdateStrokes(bool Clear)
         const float T = FMath::Lerp(Linear, 1.f - FMath::Cube(1.f - Linear), S.Snap);
         float Weight = FMath::SmoothStep(0.f, FMath::Max(.001f, S.Rise), Age) *
                        FMath::SmoothStep(0.f, FMath::Max(.001f, S.Fall), S.Seconds - Age);
+        if (C->ComponentHasTag(FreezeFront))
+        {
+            if (auto* Ice = Cast<UMaterialInstanceDynamic>(C->GetMaterial(0)))
+            {
+                const float Front = P.Spell == ETechnique::Encroach ? FMath::Clamp(2.f * Linear, .18f, 1.f)
+                                                                   : FMath::Min(1.f, Age / FMath::Max(.001f, S.Rise));
+                Ice->SetScalarParameterValue(FreezeFront, Front);
+                Ice->SetScalarParameterValue(TEXT("Thaw"), FMath::SmoothStep(0.f, FMath::Max(.001f, S.Fall), S.Seconds - Age));
+                Weight = 1.f;
+            }
+        }
+        else if (auto* Heat = Cast<UMaterialInstanceDynamic>(C->GetMaterial(0)); Heat && Heat != S.Surface.Get())
+        {
+            const bool Detached = C->ComponentHasTag(BurnCoverage) && !C->GetAttachParent();
+            if (Detached && S.Seconds - Age > S.Fall)
+                S.Seconds = Age + S.Fall;
+            Heat->SetScalarParameterValue(BurnCoverage, Weight);
+            if (Detached)
+                continue;
+            Weight = 1.f;
+        }
         if (S.Pulse > 0)
             Weight *= 1 + .09f * FMath::Sin(Age * S.Pulse * 2 * PI);
-        const FVector Scale = P.Fit * FMath::Lerp(FVector::OneVector, S.EndScale, T) * FMath::Max(.001f, Weight);
+        FVector Scale = P.Fit * FMath::Lerp(FVector::OneVector, S.EndScale, T) * FMath::Max(.001f, Weight);
         const bool Ride = S.Moment == EInkMoment::Motion;
         FVector O = Ride ? Mage()->GetActorLocation() : P.Origin;
         FQuat Basis = Ride ? Mage()->GetActorQuat() : P.Frame;
@@ -155,13 +224,46 @@ void UArcaneWeaving::UpdateStrokes(bool Clear)
             O += Lift;
         }
         const FQuat Axis = Basis * FRotator(0, S.Bearing + S.Revolution * Age, 0).Quaternion();
+        if (C->ComponentHasTag(WindLife))
+        {
+            if (auto* Gust = Cast<UMaterialInstanceDynamic>(C->GetMaterial(0)))
+            {
+                Gust->SetScalarParameterValue(WindLife, Linear);
+                Gust->SetScalarParameterValue(TEXT("WindAngle"), Axis.Rotator().Yaw * PI / 180.f);
+                Gust->SetScalarParameterValue(TEXT("WindFade"), Weight);
+            }
+            Scale = P.Fit;
+        }
         const FQuat R = Axis * (S.Tilt + S.Spin * Age).Quaternion();
         FVector Path = FMath::Lerp(S.From, S.To, T);
+        // Ballistic splinters rise quickly and fall away from the fracture.
+        if ((P.Spell == ETechnique::Shatter || P.Spell == ETechnique::IceLance || P.Spell == ETechnique::FrostNova) &&
+            S.Moment == EInkMoment::Burst && S.Copies > 1)
+            Path.Z += .5f * 980.f * S.Seconds * S.Seconds * Linear * (1.f - Linear);
+        if (S.Moment == EInkMoment::Trail && (P.Spell == ETechnique::Shatter || P.Spell == ETechnique::IceLance ||
+            P.Spell == ETechnique::FrostNova || P.Spell == ETechnique::Encroach))
+            Path.Z += .5f * 980.f * S.Seconds * S.Seconds * Linear * (1.f - Linear);
+        // Let the detached tops kick outward instead of receding into the floor.
+        if (((P.Spell == ETechnique::Encroach && S.Moment == EInkMoment::Body) ||
+             (P.Spell == ETechnique::FrostNova && S.Moment == EInkMoment::Burst)) &&
+            S.Copies > 1 && S.Size.Z > 100 && S.Fall > 0)
+        {
+            const float Break = FMath::SmoothStep(0.f, S.Fall, Age - S.Seconds + S.Fall);
+            Path += FVector(59., 0., S.Size.Z * .6) * Break;
+        }
         if (S.Flutter != 0)
         {
             const double FlutterPhase = Age * 12 + FMath::DegreesToRadians(S.Bearing);
             Path.Y += S.Flutter * FMath::Sin(FlutterPhase);
             Path.Z += S.Flutter * .72 * FMath::Sin(FlutterPhase * 1.61);
+        }
+        // Fire walls climb from a fixed footprint, then dissipate at full height.
+        if ((P.Spell == ETechnique::InfernoField || P.Spell == ETechnique::Eruption) &&
+            S.MatchRadius && S.Size.Z > 10 && S.Rise > 0)
+        {
+            const float Lift = FMath::SmoothStep(0.f, S.Rise, Age);
+            Scale.Z *= FMath::Max(.01f, Lift);
+            Path.Z *= Lift;
         }
         FVector Center = O + Axis.RotateVector(Path);
         if (Ride && S.VelocityLag > 0)

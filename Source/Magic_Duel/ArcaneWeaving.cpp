@@ -18,6 +18,7 @@
 #include "OrbitArsenalVfx.h"
 #include "GlacialPrisonVfx.h"
 #include "SteamVeilVfx.h"
+#include "PyreStyles.h"
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameStateBase.h"
@@ -127,6 +128,10 @@ UArcaneWeaving::UArcaneWeaving()
         TEXT("/Game/VFX/Chosen/28_SteamVeil/DA_SteamVeil.DA_SteamVeil"));
     if (FPackageName::DoesPackageExist(TEXT("/Game/VFX/Chosen/28_SteamVeil/DA_SteamVeil")))
         VeilStyle = VeilSettings.Get();
+    static ConstructorHelpers::FObjectFinderOptional<UPyreStyles> Flames(
+        TEXT("/Game/MyVFX/Flame/Spells/DA_PyreStyles.DA_PyreStyles"));
+    if (FPackageName::DoesPackageExist(TEXT("/Game/MyVFX/Flame/Spells/DA_PyreStyles")))
+        PyreStyles = Flames.Get();
     static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Fire(TEXT("/Game/MyVFX/Flame/NS_FlameBody.NS_FlameBody"));
     static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Ember(TEXT("/Game/MyVFX/Materials/M_OverlayFlames_Inst.M_OverlayFlames_Inst"));
     static ConstructorHelpers::FObjectFinderOptional<UNiagaraSystem> Ice(TEXT("/Game/MyVFX/Frost/NS_FrostBody.NS_FrostBody"));

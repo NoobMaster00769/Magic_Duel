@@ -1,6 +1,8 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "ArcaneWeaving.h"
+#include "PyreLight.h"
+#include "Camera/PlayerCameraManager.h"
 #include "ArcBoltLightning.h"
 #include "MeteorForgeVfx.h"
 #include "DrawDebugHelpers.h"
@@ -33,7 +35,7 @@ using Cmd = EWeaveCommand;
 namespace
 {
 // Only cosmetic. Each sample is one instance of the artist's event-driven spike cluster.
-void FrostFront(UArcaneWeaving& W, const FTechnique& T, FVector Site, float Size)
+void FrostFront(UArcaneWeaving& W, const FTechnique& T, FVector Site, float Size, TFunction<void(FVector)> Fracture)
 {
     UWorld* World = W.GetWorld();
     if (!World || World->GetNetMode() == NM_DedicatedServer || Size <= 0)
@@ -41,16 +43,51 @@ void FrostFront(UArcaneWeaving& W, const FTechnique& T, FVector Site, float Size
     const bool Nova = T.Id == Tech::FrostNova;
     const bool Field = T.Id == Tech::Encroach;
     const bool Break = T.Id == Tech::Shatter;
-    const int Count = Nova ? 9 : Field ? 11 : Break ? 4 : 1;
+    const int Count = Nova ? 21 : Field ? 20 : Break ? 10 : 3;
     const float Facing = (Site - W.Mage()->GetActorLocation()).Rotation().Yaw;
+    const auto* View = UGameplayStatics::GetPlayerCameraManager(World, 0);
+    const FVector ToView = View ? (View->GetCameraLocation() - Site).GetSafeNormal2D() : FVector::ZeroVector;
     FRandomStream Rng(193 + int(T.Id));
     for (int i = 0; i < Count; ++i)
     {
-        const float Progress = float(i) / FMath::Max(1, Count - 1);
-        const float Angle = Facing + (Break ? Rng.FRandRange(-17,17) : i * 137.508f);
-        const float Reach = Nova ? (.38f + .44f * Progress) * T.Radius
-                          : Field ? (.12f + .75f * Progress) * T.Radius
-                          : Break ? (Progress - .65f) * T.Radius : 0.f;
+        const float Progress = float(i) / (Count - 1);
+        const float Side = i % 2 ? 1.f : -1.f;
+        float Angle = Facing;
+        float Reach = 0, Delay = 0, Height = 1.f;
+        if (Nova)
+        {
+            // An inner snap followed by a wider, staggered crown.
+            const bool Outer = i >= 7;
+            Angle += (Outer ? (i - 7) * (360.f / 14.f) + 19.f : i * (360.f / 7.f)) + Rng.FRandRange(-8.f,8.f);
+            Reach = T.Radius * (Outer ? Rng.FRandRange(.76f,.92f) : Rng.FRandRange(.32f,.47f));
+            Delay = .096f * Reach / T.Radius;
+            Height = Outer ? Rng.FRandRange(1.22f,1.79f) : .82f;
+        }
+        else if (Field)
+        {
+            // Follow the same half-duration spread as the gameplay field.
+            Angle += i * 137.508f + Rng.FRandRange(-13.f,13.f);
+            Reach = T.Radius * (.12f + .74f * Progress * Progress);
+            Delay = Reach <= .18f * T.Radius ? 0.f : T.Duration * .5f * Reach / T.Radius;
+            Height = Rng.FRandRange(.65f,1.02f) + Progress * .43f;
+        }
+        else if (Break)
+        {
+            // The fracture forks left and right, splitting farther apart at the far end.
+            const float Step = (i / 2) * .25f;
+            const float Across = Side * (.23f + .53f * Step);
+            const float Along = -.52f + Step * .94f;
+            Angle += FMath::RadiansToDegrees(FMath::Atan2(Across, Along));
+            Reach = T.Radius * FMath::Sqrt(Across * Across + Along * Along);
+            Delay = Progress * .073f;
+            Height = 1.61f - .78f * Step;
+        }
+        else
+        {
+            Reach = (i - 1) * 58.f;
+            Height = i == 1 ? 1.65f : .62f;
+            Delay = i * .026f;
+        }
         const FVector Probe = Site + FRotator(0, Angle, 0).Vector() * Reach;
         FHitResult Floor;
         FCollisionQueryParams Query(NAME_None, false, W.Mage());
@@ -59,15 +96,45 @@ void FrostFront(UArcaneWeaving& W, const FTechnique& T, FVector Site, float Size
                                                  FCollisionObjectQueryParams(ECC_WorldStatic), Query) ||
             Floor.ImpactNormal.Z < .55f)
             continue;
-        const float Delay = Progress * (Field ? T.Duration * .5f : Nova ? .17f : .085f);
-        const float Scale = Size * Rng.FRandRange(.82f,1.12f);
+        // Preserve the base but trim ice on the near side of the camera.
+        if (Nova || Field || Break)
+        {
+            const float Near = FVector::DotProduct(ToView, (Probe - Site).GetSafeNormal2D());
+            Height *= 1.f - (Nova ? .72f : .51f) * FMath::SmoothStep(.59f, .98f, Near);
+        }
+        const FVector Scale = FVector(1.f, 1.f, Height) * Size * Rng.FRandRange(.86f,1.12f);
         const FVector Place = Floor.ImpactPoint + Floor.ImpactNormal * 2.f;
         const auto Rotation = FRotationMatrix::MakeFromZX(Floor.ImpactNormal, FRotator(0, Angle, 0).Vector()).Rotator();
-        auto Bloom = [&W, Place, Rotation, Scale, Id = T.Id]()
+        auto Bloom = [&W, Place, Rotation, Scale, Id = T.Id, Fracture, Scatter = Rng.FRandRange(.87f,1.1f)]()
         {
             if (W.Phase == PhaseType::Countdown || W.Phase == PhaseType::Finished || !W.Def(Id).Burst)
                 return;
-            UNiagaraFunctionLibrary::SpawnSystemAtLocation(&W, W.Def(Id).Burst, Place, Rotation, FVector(Scale));
+            if (auto* Crystals = UNiagaraFunctionLibrary::SpawnSystemAtLocation(&W, W.Def(Id).Burst, Place, Rotation, Scale))
+            {
+                // Only retime the cosmetic burst. The field radius still follows gameplay time.
+                const float Rate = Id == Tech::Shatter ? 2.65f : Id == Tech::FrostNova ? 1.68f :
+                                   Id == Tech::IceLance ? 1.85f : 1.16f;
+                Crystals->SetCustomTimeDilation(Rate);
+                // Skip the empty spawn frames of the event-driven ground emitters.
+                if (Id != Tech::IceLance)
+                    Crystals->AdvanceSimulation(Id == Tech::Shatter ? 3 : 5, 1.f / 60.f);
+                // Break while the spikes are standing, before their authored reverse growth curve.
+                const float Hold = W.Art(Id)->BurstWindow * Scatter;
+                // Pause near peak growth. Extending the hold must not replay the shrink curve.
+                FTimerHandle Peak;
+                W.GetWorld()->GetTimerManager().SetTimer(Peak, FTimerDelegate::CreateWeakLambda(Crystals,
+                    [Crystals]() { Crystals->SetPaused(true); }), FMath::Min(.84f / Rate, Hold * .85f), false);
+                FTimerHandle Cut;
+                W.GetWorld()->GetTimerManager().SetTimer(Cut, FTimerDelegate::CreateWeakLambda(&W,
+                    [Weak = TWeakObjectPtr<UNiagaraComponent>(Crystals), Place, Fracture]()
+                    {
+                        if (auto* FX = Weak.Get())
+                        {
+                            FX->DestroyComponent();
+                            Fracture(Place);
+                        }
+                    }), Hold, false);
+            }
         };
         if (Delay <= 0)
             Bloom();
@@ -101,6 +168,46 @@ void UArcaneWeaving::Cue_Implementation(Tech Id, FVector Where)
         for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
             if (It->Id == Id && It->Source == this && It->GetActorLocation().Equals(Where, 2.))
                 It->FlashCircuit(true);
+    if (Id == Tech::Eruption && GetNetMode() != NM_DedicatedServer)
+    {
+        // One rising plume. Its wide base is distributed inside the Niagara system.
+        PyreLayer(Id, Where);
+    }
+    else if ((T.Schools & 4) && Id != Tech::InfernoField)
+        PyreLayer(Id, Where);
+    if (Mage() && (Id == Tech::Fireball || Id == Tech::Eruption || Id == Tech::FlameSurge))
+    {
+        const bool Vent = Id == Tech::Eruption;
+        PyreLight::Glow(*Mage(), nullptr, Where + FVector(0, 0, Vent ? 115 : 55),
+                        Vent ? 78.f : (Id == Tech::Fireball ? 118.f : 42.f),
+                        Id == Tech::FlameSurge ? 370.f : 500.f, Vent ? .85f : .46f);
+    }
+    // World-space leaf wakes mark pressure direction even after the caster has moved.
+    if ((Id == Tech::Repulse || Id == Tech::Grasp || Id == Tech::Ascension || Id == Tech::ImpactDrive) &&
+        Mage() && GetNetMode() != NM_DedicatedServer)
+    {
+        if (const auto* Style = Art(Id); Style && Style->UseStrokes && Style->ShowTravel)
+        {
+            const bool Riding = Id == Tech::ImpactDrive || Id == Tech::Ascension;
+            auto Sustain = [this, Style](UNiagaraComponent* FX, float Seconds)
+            {
+                if (!FX)
+                    return;
+                FX->SetRelativeScale3D(FVector(Style->TravelScale));
+                FX->AdvanceSimulation(3, 1.f / 60.f);
+                FTimerHandle End;
+                GetWorld()->GetTimerManager().SetTimer(End,
+                    FTimerDelegate::CreateWeakLambda(FX, [FX]() { FX->Deactivate(); }), Seconds, false);
+            };
+            if (Style->Travel)
+                Sustain(UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, Style->Travel, Where),
+                        Riding ? .14f : Style->BurstWindow);
+            if (WarmWind && !Riding && Id == Tech::Repulse && Where.Equals(Mage()->GetActorLocation(), 100.))
+                Sustain(UNiagaraFunctionLibrary::SpawnSystemAttached(WarmWind, Mage()->GetMesh(), NAME_None,
+                    FVector::ZeroVector, FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, true, true,
+                    ENCPoolMethod::None, false), Style->BurstWindow);
+        }
+    }
     DrawStrokes(Id, EInkMoment::Burst, Where);
     if (T.Form == EWeaveForm::Ray)
         DrawStrokes(Id, EInkMoment::Beam, Where);
@@ -112,7 +219,11 @@ void UArcaneWeaving::Cue_Implementation(Tech Id, FVector Where)
             ArcBoltLightning::Contact(*Mage(), *T.Look, Where + CueArt->BurstOffset, CueArt->BurstWindow);
         if (CueArt && (Id == Tech::IceLance || Id == Tech::FrostNova || Id == Tech::Encroach || Id == Tech::Shatter))
         {
-            FrostFront(*this, T, Where + CueArt->BurstOffset, CueArt->BurstScale);
+            FrostFront(*this, T, Where + CueArt->BurstOffset, CueArt->BurstScale, [this, Id](FVector Base)
+            {
+                if (Phase != PhaseType::Countdown && Phase != PhaseType::Finished)
+                    DrawStrokes(Id, EInkMoment::Trail, Base);
+            });
         }
         else
         {

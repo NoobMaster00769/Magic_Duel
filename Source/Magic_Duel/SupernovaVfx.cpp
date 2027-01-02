@@ -100,7 +100,11 @@ void UArcaneWeaving::NovaImpact(FVector Site)
             Ignite(Bend, Size);
             NovaArc(*Mage(), NovaStyle->Channel, Bend, Edge, Width*.73f, .145f);
         });
-        After(Duration * FMath::FRandRange(.76f,1.2f), [Ignite, Edge, Size] { Ignite(Edge, Size*.64f); });
+        After(Duration * FMath::FRandRange(.76f,1.2f), [this, Ignite, Edge, Size, Bend, Width] {
+            Ignite(Edge, Size*.64f);
+            if (Mage() && NovaStyle && Phase!=EWeavePhase::Countdown && Phase!=EWeavePhase::Finished)
+                NovaArc(*Mage(), NovaStyle->Channel, Edge, Bend + FVector::UpVector*95., Width*.61f,.105f);
+        });
     }
     // Offset the rising bursts in space and time so the upper flame rolls out of the initial flash.
     const FVector Crosswind = Mage()->GetActorRightVector() * 65.;

@@ -107,6 +107,9 @@ void AWeaveForm::UpdatePlasmaWake(const FVector& Previous)
     // Opposite streamers flare around the burning wake and collapse together at the leading point.
     const float Wave = FMath::Sin((Source->Now() - Birth) * V.PulseRate * 2.f * PI);
     const double Gap = FMath::Min(double(V.Spread), Run.Size()*.13) * (1. + Wave*.18);
+    // Let the moving pressure between both rails steer the flame.
+    if (auto* Fire = FindComponentByTag<UNiagaraComponent>(TEXT("PyreFlame")))
+        Fire->SetRelativeLocation(FVector(-Gap*.24, Wave*Gap*.33, Gap*.18*(1.-Wave)));
     PlasmaRails.SetNum(4);
     auto Link = [&](int32 Index, const FVector& A, const FVector& B, float Width) {
         auto& Part = PlasmaRails[Index];

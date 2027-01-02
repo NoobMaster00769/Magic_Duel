@@ -68,6 +68,7 @@ TArray<UMaterialInterface *> UInkRendererTools::InkSlots(UNiagaraSystem *System,
     const bool Apply = !Replacements.IsEmpty() &&
         (System->GetPathName().StartsWith(TEXT("/Game/VFX/Chosen/")) ||
          System->GetPathName().StartsWith(TEXT("/Game/MyVFX/Spells/Elemental/")) ||
+         System->GetPathName().StartsWith(TEXT("/Game/MyVFX/Flame/Spells/NS_Pyre_")) ||
          System->GetPathName() == TEXT("/Game/MyVFX/Air/NS_AirCharge.NS_AirCharge") ||
          System->GetPathName() == TEXT("/Game/MyVFX/Frost/NS_FrostBody.NS_FrostBody"));
     auto Visit = [&](UMaterialInterface *M) -> UMaterialInterface * {

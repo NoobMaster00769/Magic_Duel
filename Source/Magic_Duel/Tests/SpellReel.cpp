@@ -483,6 +483,8 @@ bool FSpellReel::RunTest(const FString &Parameters)
                 const auto *Art = W->Art(Id);
                 if (!TestNotNull(TEXT("Artwork"), Art))
                     return true;
+                if ((W->Def(Id).Schools & 4) != 0)
+                    TestTrue(TEXT("Pyre spell settings loaded"), W->PyreStyles != nullptr);
                 if (Id == ETechnique::SteamVeil)
                     TestTrue(TEXT("Steam style loaded"), W->VeilStyle != nullptr);
                 if (Id == ETechnique::GlacialPrison)
@@ -589,7 +591,7 @@ bool FSpellReel::RunTest(const FString &Parameters)
                 Wait = W->Until;
                 if (Film)
                     Wait += SteamReview ? 5.14f : PrisonReview ? 4.65f : Arsenal ? 5.08f : Rush ? 2.02f : Meteor ? 3.26f : Circuit ? 4.56f : Cryo ? 2.5f : Nova ? 2.65f : FlightReview ? 4.85f : Frost ? (Index == int(ETechnique::Encroach) ? 3.7f : Index == int(ETechnique::IceLance) ? 1.75f : 2.5f) : Index == 16 ? (Movement ? 4.5f : 3.3f) : Movement && Index == 6 ? 2.1f : Index == 27 || Index == 14 ? 3.6f :
-                            Index == 22 || Index == 17 || Index == 24 || Index == 11 ? 2.25f : 1.45f;
+                            Index == 11 ? 4.38f : Index == 22 || Index == 17 || Index == 24 ? 2.25f : 1.45f;
                 Frame = 0;
                 return false;
             }

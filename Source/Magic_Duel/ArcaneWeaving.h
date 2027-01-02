@@ -578,6 +578,10 @@ class UArcaneWeaving : public UActorComponent
     TObjectPtr<class UGlacialPrisonVfx> BlizzardStyle;
     UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")
     TObjectPtr<class USteamVeilVfx> VeilStyle;
+    UPROPERTY(EditDefaultsOnly, Category="Presentation|Pyre")
+    TObjectPtr<class UPyreStyles> PyreStyles;
+    void PyreLayer(ETechnique Spell, FVector Site, USceneComponent* Follow = nullptr,
+                   float Size = 1.f, float Window = 0.f);
     void CometImpact(FVector Site);
     void PlasmaImpact(FVector Site);
     UPROPERTY(EditDefaultsOnly, Category="Presentation|Fusion")

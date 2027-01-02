@@ -45,8 +45,9 @@ void AWeaveForm::StartVeil(UNiagaraSystem* Cloud)
         const float Reach = Radius*V.Spread*FMath::Sqrt(i/float(FMath::Max(1,Count-1)));
         const FVector Site = FRotator(0,Yaw,0).Vector()*Reach;
         const float Size = V.IceScale*Rng.FRandRange(.82f,1.21f);
+        // Nearest vents ignite first. Distant ice remains visible beyond the advancing heat.
         const float Rise = V.Stagger*i;
-        const float Burn = Rise+V.HeatDelay;
+        const float Burn = Rise+V.HeatDelay+Rise*.42f;
         const float Boil = Burn+V.BoilDelay;
         if (auto* Ice = Layer(V.Ice,Site,Yaw,Size,TEXT("VeilIce")))
         {
@@ -59,16 +60,30 @@ void AWeaveForm::StartVeil(UNiagaraSystem* Cloud)
                     if (T >= 1.f)
                         Ice->DeactivateImmediate();
                     else
-                        Ice->SetRelativeScale3D(FVector(Size,Size,Size*(1.f-T*T)));
+                        Ice->SetRelativeScale3D(FVector(Size*(1.f-.52f*T),Size*(1.f-.52f*T),Size*(1.f-T*T*(3.f-2.f*T))));
                 });
             }
         }
+        Delay(Burn,[this,Site,Power=V.FireScale,Life=V.MeltTime] {
+            if (IsValid(Source))
+                Source->PyreLayer(Id,Site+FVector(0,0,36),RootComponent,Power,Life);
+        });
         Light(Layer(V.Flare,Site+FVector(0,0,43),Yaw,V.FireScale,TEXT("VeilFire")),Burn);
         Light(Layer(V.Flash,Site+FVector(0,0,72),Yaw,V.FlashScale,TEXT("VeilFlash")),Boil);
         const FVector Height(0,0,V.CloudHeight*Rng.FRandRange(.56f,1.34f));
         if (auto* Bank = Layer(Cloud,Site+Height,Yaw,V.CloudScale*TravelScale,TEXT("VeilCloud")))
         {
             Light(Bank,Boil);
+            // Roll each puff off its melting shard into the common steam bank.
+            const FVector Origin = Site + Height;
+            const FVector Drift = -Site*.42f + FVector(0,0,V.CloudHeight*.96f);
+            for (int32 Step=0; Step<=12; ++Step)
+            {
+                const float F = Step/12.f;
+                Delay(Boil+F*FMath::Max(.1f,V.MeltTime)+.001f,[Bank,Origin,Drift,F] {
+                    Bank->SetRelativeLocation(Origin+Drift*(F*(2.f-F)));
+                });
+            }
             Delay(FMath::Max(Boil+.05f,Expires-Source->Now()-V.FadeLead),[Bank]{ Bank->Deactivate(); });
         }
     }

@@ -1,4 +1,5 @@
 #include "GlacialPrisonVfx.h"
+#include "FusionWind.h"
 #include "ArcaneWeaving.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -25,7 +26,7 @@ void AWeaveForm::StartBlizzard()
         const FRotator Facing(0,Rng.FRandRange(-180,180),0);
         const float Delay = V.SpreadTime*(1.f-Radial.X)*.5f;
         FTimerHandle Timer;
-        GetWorldTimerManager().SetTimer(Timer,FTimerDelegate::CreateWeakLambda(this,[this,Base,Facing,Size] {
+        GetWorldTimerManager().SetTimer(Timer,FTimerDelegate::CreateWeakLambda(this,[this,Base,Facing,Size,i] {
             if (!IsValid(Source) || !Source->BlizzardStyle || !Source->BlizzardStyle->Ice)
                 return;
             auto* Ice = NewObject<UNiagaraComponent>(this);
@@ -36,6 +37,10 @@ void AWeaveForm::StartBlizzard()
             Ice->ComponentTags.Add(TEXT("PrisonIce"));
             Ice->RegisterComponent();
             Ice->Activate();
+            // Carry spindrift off alternate crests as each section freezes.
+            if (i % 2 == 0)
+                FusionWind::Carry(Source->Def(Id).Look, RootComponent, Base + FVector(0,0,106),
+                                  FVector(-Base.Y,Base.X,95), Source->Def(Id).Duration);
             FTimerHandle Freeze;
             GetWorldTimerManager().SetTimer(Freeze,FTimerDelegate::CreateWeakLambda(Ice,[Ice] {
                 Ice->SetPaused(true);
@@ -94,6 +99,7 @@ void AWeaveForm::Destroyed()
         {
             const FRotator Outward(0,i*360.f/Count,0);
             const FVector Site = GetActorLocation()+Outward.Vector()*Radius+FVector(0,0,104);
+            FusionWind::Gust(Source->Def(Id).Look, this, Site, Outward.Vector() + FVector::UpVector, .11f);
             UNiagaraFunctionLibrary::SpawnSystemAtLocation(this,V.Shatter,Site,Outward,FVector(V.BurstScale));
         }
     }
