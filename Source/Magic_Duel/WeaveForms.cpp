@@ -2,6 +2,7 @@
 #include "FusionWind.h"
 #include "AbilitySystemGlobals.h"
 #include "ArcaneWeaving.h"
+#include "SpellWorld.h"
 #include "PyreLight.h"
 #include "OrbitArsenalVfx.h"
 #include "ArcBoltLightning.h"
@@ -47,10 +48,12 @@ AWeaveForm::AWeaveForm()
 void AWeaveForm::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(AWeaveForm, bIce);
+    DOREPLIFETIME(AWeaveForm, SuppressedUntil);
     DOREPLIFETIME(AWeaveForm, Id);
     DOREPLIFETIME(AWeaveForm, Kind);
     DOREPLIFETIME(AWeaveForm, Radius);
-    DOREPLIFETIME(AWeaveForm, Integrity);
+    DOREPLIFETIME(AWeaveForm, BrokenIce);
     DOREPLIFETIME_CONDITION(AWeaveForm, Goal, COND_InitialOnly);
     DOREPLIFETIME_CONDITION(AWeaveForm, Birth, COND_InitialOnly);
     DOREPLIFETIME_CONDITION(AWeaveForm, Expires, COND_InitialOnly);
@@ -66,9 +69,10 @@ void AWeaveForm::Init(UArcaneWeaving *W, Tech Spell, EFormKind Type, FVector Loc
     Birth = W->Now();
     Expires = Birth + Life;
     Next = Birth;
+    MaxFieldRadius = W->Def(Id).Radius;
     Radius = Kind == EFormKind::Bolt ? W->Def(Id).HitRadius : W->Def(Id).Radius;
-    if (Kind == EFormKind::Prison)
-        Integrity = W->Rules.PrisonHP;
+    if (Kind == EFormKind::Prison || (Kind == EFormKind::Field && Id == Tech::FrozenCircuit))
+        BuildIce();
     if ((Kind == EFormKind::Field && Id != Tech::Supernova && Id != Tech::ThermalShock) || Kind == EFormKind::Prison)
         W->Impact(Id, Location);
 }
@@ -169,7 +173,7 @@ void AWeaveForm::Tick(float Dt)
             Destroy();
         return;
     }
-    if (!Source)
+    if (!IsValid(Source) || Source->GetOwner() != GetOwner())
         Source = GetOwner()->FindComponentByClass<UArcaneWeaving>();
     if (!IsValid(Source))
     {
@@ -177,16 +181,13 @@ void AWeaveForm::Tick(float Dt)
             Destroy();
         return;
     }
+    if (FSpellWorld::Special(*this,Dt)) return;
     auto &T = Source->Def(Id);
     if (!Shown)
     {
         Shown = true;
-        if (Id == Tech::FrozenCircuit && Kind == EFormKind::Field)
-        {
-            BuildCircuitWall();
-            if (GetNetMode() != NM_DedicatedServer)
-                StartCircuit();
-        }
+        if (Kind == EFormKind::Prison || (Kind == EFormKind::Field && Id == Tech::FrozenCircuit))
+            BuildIce();
         if (Kind == EFormKind::Meteor && GetNetMode() != NM_DedicatedServer)
             ShowMeteor();
         auto *System = T.Travel.Get();
@@ -298,21 +299,12 @@ void AWeaveForm::Tick(float Dt)
                                                                         EAttachLocation::KeepRelativeOffset, true))
                 if (auto *Art = Source->Art(Id))
                     FX->SetRelativeScale3D(FVector(Art->TravelScale));
-        if (Kind == EFormKind::Prison)
-        {
-            for (int i = 0; i < 8; ++i)
-            {
-                FRotator Rot(0, i * 45, 0);
-                auto *Box = NewObject<UBoxComponent>(this);
-                Box->SetupAttachment(RootComponent);
-                Box->SetBoxExtent(FVector(12, Radius * .42f, 135));
-                Box->SetRelativeLocationAndRotation(Rot.Vector() * Radius + FVector(0, 0, 135), Rot);
-                Box->SetCollisionProfileName(TEXT("BlockAllDynamic"));
-                Box->RegisterComponent();
-            }
-            if (GetNetMode() != NM_DedicatedServer)
-                StartBlizzard();
-        }
+    }
+    if (Kind == EFormKind::Field && T.Radius > 0 &&
+        (Id == Tech::SteamVeil || Id == Tech::Encroach || Id == Tech::InfernoField))
+    {
+        const float Size = FMath::Clamp(Radius/T.Radius,.18f,1.4f);
+        if (!FMath::IsNearlyEqual(float(GetActorScale3D().X),Size)) SetActorScale3D(FVector(Size));
     }
     if (Rock || Tail || Warning)
     {
@@ -394,6 +386,11 @@ void AWeaveForm::Tick(float Dt)
 }
 void AWeaveForm::Simulate(float Dt)
 {
+    if (Kind == EFormKind::Bolt)
+    {
+        FSpellWorld::CheckFlights(*this,Dt);
+        if (IsActorBeingDestroyed()) return;
+    }
     auto &T = Source->Def(Id);
     float Time = Source->Now();
     auto *Enemy = Source->Rival.Get();
@@ -402,11 +399,26 @@ void AWeaveForm::Simulate(float Dt)
     if (Kind == EFormKind::Wave)
     {
         FVector End = P + Velocity * Dt;
+        FHitResult Floor;
+        if (!GetWorld()->LineTraceSingleByObjectType(Floor,End+FVector(0,0,15),End-FVector(0,0,162),
+            FCollisionObjectQueryParams(ECC_WorldStatic)) || Floor.ImpactNormal.Z < .6)
+        {
+            Source->Impact(Id,P);
+            Destroy();
+            return;
+        }
+        End.Z = Floor.ImpactPoint.Z+82;
+        if (Time >= NextTrack)
+        {
+            NextTrack = Time + FSpellWorld::Rules(*Source).TrailSpacing/FMath::Max(1.f,T.SpeedOrRange);
+            FSpellWorld::Resolve(*Source,Id,P,nullptr,true);
+        }
         FHitResult Block;
         FCollisionQueryParams Params(NAME_None, false, GetOwner());
         if (GetWorld()->SweepSingleByChannel(Block, P, End, Velocity.Rotation().Quaternion(), ECC_Visibility,
                                              FCollisionShape::MakeBox(FVector(18, Radius, 70)), Params))
         {
+            FSpellWorld::Resolve(*Source,Id,Block.ImpactPoint,Block.GetActor());
             Source->ProjectileHit(Id, Block.ImpactPoint, Block.GetActor() == Enemy, 1);
             Destroy();
             return;
@@ -420,55 +432,9 @@ void AWeaveForm::Simulate(float Dt)
         FCollisionQueryParams Params(NAME_None, false, GetOwner());
         const bool Blocked = GetWorld()->SweepSingleByChannel(Result, P, End, FQuat::Identity, ECC_Visibility,
                                              FCollisionShape::MakeSphere(FMath::Max(1.f, Radius)), Params);
-        // Sweep just the distance travelled before the first solid impact. Each bolt tests
-        // the other's current position when it ticks, including shots that crossed last frame.
-        if (Source->Rules.OpposedShotsCancel && (T.Schools & 12) && IsValid(Enemy))
-        {
-            AWeaveForm *First = nullptr;
-            double Closest = Blocked ? Result.Time : 1.;
-            const FVector Step = End - P;
-            const double LenSq = Step.SizeSquared();
-            for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
-            {
-                if (It->Kind != EFormKind::Bolt || !IsValid(It->Source) || It->Source->Mage() != Enemy ||
-                    It->Expires <= Time || !It->Source->Rules.OpposedShotsCancel)
-                    continue;
-                const int OtherSchools = It->Source->Def(It->Id).Schools;
-                if (!(((T.Schools & 4) && (OtherSchools & 8)) || ((T.Schools & 8) && (OtherSchools & 4))))
-                    continue;
-                const FVector Offset = P - It->GetActorLocation();
-                const double C = Offset.SizeSquared() - FMath::Square(double(Radius + It->Radius));
-                const double B = FVector::DotProduct(Offset, Step);
-                const double Disc = B * B - LenSq * C;
-                if (C > 0 && (B >= 0 || LenSq < UE_SMALL_NUMBER || Disc < 0))
-                    continue;
-                const double Entry = C <= 0 ? 0 : (-B - FMath::Sqrt(Disc)) / LenSq;
-                if (Entry >= 0 && Entry <= Closest)
-                {
-                    First = *It;
-                    Closest = Entry;
-                }
-            }
-            if (First)
-            {
-                const FVector Contact = (P + Step * Closest + First->GetActorLocation()) * .5;
-                Source->Cue(Tech::ThermalShock, Contact);
-                First->Destroy();
-                Destroy();
-                return;
-            }
-        }
         if (Blocked)
         {
-            if (auto *Wall = Cast<AWeaveForm>(Result.GetActor()))
-            {
-                Wall->Integrity -= T.Damage * Scale;
-                if (Wall->Integrity <= 0 || Id == Tech::Fireball || Id == Tech::PlasmaLance)
-                {
-                    Source->Impact(Tech::GlacialPrison, Wall->GetActorLocation());
-                    Wall->Destroy();
-                }
-            }
+            FSpellWorld::Resolve(*Source,Id,Result.ImpactPoint,Result.GetActor());
             Source->ProjectileHit(Id, Result.ImpactPoint, Result.GetActor() == Enemy, Scale);
             Destroy();
             return;
@@ -477,23 +443,40 @@ void AWeaveForm::Simulate(float Dt)
     }
     else if (Kind == EFormKind::Orbit)
     {
-        SetActorLocation(Source->Mage()->GetActorLocation() +
+        const FVector Desired = Source->Mage()->GetActorLocation() +
                          FRotator(0,
                                   Time * Source->Rules.OrbitDegreesPerSecond +
                                       360.f * Index / FMath::Max(1, Source->Rules.OrbitCount),
                                   0)
                                  .Vector() *
                              Source->Rules.OrbitRadius +
-                         FVector(0, 0, 65));
+                         FVector(0, 0, 65);
+        FHitResult Stop;
+        FCollisionQueryParams Q(SCENE_QUERY_STAT(OrbitStop),false,GetOwner());
+        Q.AddIgnoredActor(this);
+        const FVector Pivot = Source->Mage()->GetActorLocation();
+        const bool Blocked = GetWorld()->SweepSingleByChannel(Stop,Pivot,Desired,FQuat::Identity,
+            ECC_Visibility,FCollisionShape::MakeSphere(12),Q);
+        SetActorLocation(Blocked ? Stop.Location : Desired);
     }
     else if (Kind == EFormKind::Meteor)
     {
         const FVector Contact = Goal + FVector::UpVector * Source->Rules.RockRadius * .67;
-        SetActorLocation(FMath::Lerp(Start, Contact, A * (.64f + .36f * A)));
-        if (A >= 1)
+        const FVector End = FMath::Lerp(Start, Contact, A * (.64f + .36f * A));
+        FHitResult Stop;
+        FCollisionQueryParams Q(SCENE_QUERY_STAT(ForgeImpact),false,GetOwner());
+        Q.AddIgnoredActor(this);
+        const bool HitRock = GetWorld()->SweepSingleByChannel(Stop,P,End,FQuat::Identity,ECC_Visibility,
+            FCollisionShape::MakeSphere(Source->Rules.RockRadius*.67f),Q);
+        SetActorLocation(HitRock ? Stop.Location : End);
+        if (HitRock || A >= 1)
         {
-            Source->Impact(Id, Goal);
-            Source->Strike(T, Goal);
+            const FVector Site = HitRock ? Stop.ImpactPoint : Goal;
+            FSpellWorld::Resolve(*Source,Id,Site,Stop.GetActor());
+            Source->Impact(Id,Site);
+            Source->Strike(T,Site);
+            Destroy();
+            return;
         }
     }
     else if (Kind == EFormKind::Field)
@@ -503,15 +486,7 @@ void AWeaveForm::Simulate(float Dt)
         {
             if (A >= 1)
             {
-                if (Id == Tech::ThermalShock)
-                {
-                    for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
-                        if (It->Kind == EFormKind::Prison && It->GetDistanceTo(this) < T.Radius)
-                        {
-                            Source->Impact(Id, It->GetActorLocation());
-                            It->Destroy();
-                        }
-                }
+                FSpellWorld::Resolve(*Source,Id,P);
                 Source->Strike(T, P);
                 Source->Impact(Id, P);
             }
@@ -519,21 +494,51 @@ void AWeaveForm::Simulate(float Dt)
         else
         {
             if (Id == Tech::Encroach)
-                Radius = T.Radius * FMath::Clamp(A * 2, .18f, 1.f);
-            bool Inside = IsValid(Enemy) && GetDistanceTo(Enemy) <= Radius + 25;
+                Radius = MaxFieldRadius * FMath::Clamp(A * 2, .18f, 1.f);
+            if (Id == Tech::SteamVeil && !FieldDrift.IsNearlyZero())
+            {
+                const FVector End = P + FieldDrift*Dt;
+                FHitResult Cover;
+                FCollisionQueryParams Q(SCENE_QUERY_STAT(VeilDrift),false,GetOwner());
+                Q.AddIgnoredActor(Enemy);
+                if (!GetWorld()->SweepSingleByChannel(Cover,P+FVector(0,0,48),End+FVector(0,0,48),
+                    FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(24.f),Q))
+                    SetActorLocation(End);
+                else
+                    FieldDrift = FVector::ZeroVector;
+                FieldDrift *= FMath::Exp(-2.7f*Dt);
+            }
+            if ((Id == Tech::InfernoField || Id == Tech::Encroach) && Time >= NextContact && Time >= SuppressedUntil)
+            {
+                NextContact = Time+.48f;
+                FSpellWorld::Resolve(*Source,Id,P,nullptr,true);
+            }
+            auto Within = [&](AActor* Pawn)
+            {
+                return IsValid(Pawn) && Time >= SuppressedUntil && GetDistanceTo(Pawn) <= Radius+25 &&
+                    (ClearedRadius <= 0 || FVector::Dist2D(Pawn->GetActorLocation(),ClearedAt) > ClearedRadius) &&
+                    FSpellWorld::Clear(*Source,P+FVector(0,0,24),Pawn->GetActorLocation(),this);
+            };
+            bool Inside = Within(Enemy);
+            if (Id == Tech::Encroach)
+            {
+                if (Inside && O) O->SlipUntil = Time+.14f;
+                if (Within(Source->Mage())) Source->SlipUntil = Time+.14f;
+            }
             if (Id == Tech::SteamVeil)
             {
                 if (Inside && O)
                     O->Blind = Time + .15f;
-                if (GetDistanceTo(Source->Mage()) < Radius)
+                if (Within(Source->Mage()))
                     Source->Blind = Time + .15f;
             }
             if (Id == Tech::FrozenCircuit && Inside)
             {
-                if (O && O->ASC() && !O->ASC()->HasMatchingGameplayTag(MageTags::DodgeInvulnerable))
+                Inside = Powered(Enemy->GetActorLocation());
+                if (Inside && O && O->ASC() && !O->ASC()->HasMatchingGameplayTag(MageTags::DodgeInvulnerable))
                     O->Chill = Time + T.ChillSeconds;
                 FVector Offset = Enemy->GetActorLocation() - P;
-                Inside = FMath::Min(FMath::Abs(Offset.X), FMath::Abs(Offset.Y)) <= Source->Rules.CircuitWidth;
+                Inside = Inside && FMath::Min(FMath::Abs(Offset.X), FMath::Abs(Offset.Y)) <= Source->Rules.CircuitWidth;
             }
             if (Inside && Time >= Next && Time < Expires)
             {

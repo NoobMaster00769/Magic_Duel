@@ -15,7 +15,7 @@ void AWeaveForm::StartBlizzard()
         return;
     const auto& V = *Source->BlizzardStyle;
     FRandomStream Rng(FMath::RoundToInt(Birth*1000.f));
-    const int32 Count = FMath::Clamp(V.Clusters,0,24);
+    const int32 Count = V.Clusters > 0 ? IceHP.Num() : 0;
     // Two fronts close from the far rim. Hold the one-shot growth at its crest.
     for (int32 i=0; V.Ice && i<Count; ++i)
     {
@@ -27,9 +27,10 @@ void AWeaveForm::StartBlizzard()
         const float Delay = V.SpreadTime*(1.f-Radial.X)*.5f;
         FTimerHandle Timer;
         GetWorldTimerManager().SetTimer(Timer,FTimerDelegate::CreateWeakLambda(this,[this,Base,Facing,Size,i] {
-            if (!IsValid(Source) || !Source->BlizzardStyle || !Source->BlizzardStyle->Ice)
+            if (!Standing(i) || !IsValid(Source) || !Source->BlizzardStyle || !Source->BlizzardStyle->Ice)
                 return;
             auto* Ice = NewObject<UNiagaraComponent>(this);
+            IceCrowns[i] = Ice;
             Ice->SetAutoActivate(false);
             Ice->SetAsset(Source->BlizzardStyle->Ice);
             Ice->SetupAttachment(RootComponent);
@@ -99,6 +100,7 @@ void AWeaveForm::Destroyed()
         {
             const FRotator Outward(0,i*360.f/Count,0);
             const FVector Site = GetActorLocation()+Outward.Vector()*Radius+FVector(0,0,104);
+            if (!Standing(Sector(Site))) continue;
             FusionWind::Gust(Source->Def(Id).Look, this, Site, Outward.Vector() + FVector::UpVector, .11f);
             UNiagaraFunctionLibrary::SpawnSystemAtLocation(this,V.Shatter,Site,Outward,FVector(V.BurstScale));
         }

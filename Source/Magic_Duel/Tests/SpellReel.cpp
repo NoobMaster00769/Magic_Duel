@@ -45,7 +45,7 @@ bool FSpellReel::RunTest(const FString &Parameters)
     Request.bAllowOnlineSubsystem = false;
     GEditor->RequestPlaySession(Request);
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand(
-        [this, Index = 0, Frame = -2, Shot = 0, RainLayers = 0, SawBody = false, SawSky = false, ChainHop = false, SawChannel = false, SawJump = false, Wait = 0.f, Deadline = FPlatformTime::Seconds() + 600]() mutable {
+        [this, Index = 0, Frame = -2, Shot = 0, Returned = false, Vapor = false, PeakLinks = 0, InitialHP = FVector2D::ZeroVector, Cage = TWeakObjectPtr<AWeaveForm>(), StartAt = FVector::ZeroVector, Travel = 0., Rise = 0., RainLayers = 0, SawBody = false, SawSky = false, ChainHop = false, SawChannel = false, SawJump = false, Wait = 0.f, Deadline = FPlatformTime::Seconds() + 600]() mutable {
             if (FPlatformTime::Seconds() > Deadline)
             {
                 AddError(TEXT("Reel timeout"));
@@ -59,6 +59,14 @@ bool FSpellReel::RunTest(const FString &Parameters)
                 return false;
             auto *W = M->Weaving.Get();
             const bool Film = FParse::Param(FCommandLine::Get(), TEXT("FilmCasts"));
+            const bool Tempest = Film && FParse::Param(FCommandLine::Get(),TEXT("TempestReview"));
+            const bool DuelShot = Tempest && (Index==int(ETechnique::ArcBolt) || Index==int(ETechnique::IceLance));
+            const bool Route = Tempest && (Index==int(ETechnique::ChainDischarge) || Index==int(ETechnique::GlacialPrison));
+            const bool Clash = Film && FParse::Param(FCommandLine::Get(),TEXT("ClashReview")) &&
+                (Index==int(ETechnique::Repulse) || Index==int(ETechnique::IceLance));
+            const bool Breach = Film && FParse::Param(FCommandLine::Get(), TEXT("BreachReview")) &&
+                (Index==int(ETechnique::Shatter) || Index==int(ETechnique::Fireball));
+            const bool Review = Film && FParse::Param(FCommandLine::Get(), TEXT("ForceReview"));
             const bool Chain = Film && FParse::Param(FCommandLine::Get(), TEXT("ChainReview"));
             const bool FlightReview = Film && FParse::Param(FCommandLine::Get(), TEXT("FlightReview"));
             const bool DiveReview = Film && FParse::Param(FCommandLine::Get(), TEXT("DiveReview"));
@@ -101,6 +109,79 @@ bool FSpellReel::RunTest(const FString &Parameters)
             const bool Movement = !Frost && Film && FParse::Param(FCommandLine::Get(), TEXT("MovementReview"));
             if (Film && Frame >= 0)
             {
+                if (Route || DuelShot)
+                {
+                    auto* Sender = Index==int(ETechnique::GlacialPrison) || Index==int(ETechnique::IceLance)
+                        ? W->Other() : W;
+                    const FName Tag = Route ? TEXT("IceCurrent") : TEXT("ArcIntercept");
+                    PeakLinks = FMath::Max(PeakLinks,Sender->Mage()->GetComponentsByTag(UNiagaraComponent::StaticClass(),Tag).Num());
+                    if (Route && Index==int(ETechnique::ChainDischarge) && Shot==21)
+                    {
+                        W->Command(EWeaveCommand::Confirm);
+                        Wait = W->Until+1.82f;
+                    }
+                    if (Route && Index==int(ETechnique::GlacialPrison) && Shot==41)
+                    {
+                        Sender->Locked = true;
+                        Sender->Current = ETechnique::ArcBolt;
+                        Sender->Enter(EWeavePhase::Ready,2);
+                        Sender->Command(EWeaveCommand::Confirm);
+                        Wait = W->Now()+1.45f;
+                    }
+                }
+                if (Clash)
+                {
+                    if (Index==int(ETechnique::Repulse))
+                    {
+                        for (TActorIterator<AWeaveForm> It(World); It; ++It)
+                        {
+                            if (It->Kind!=EFormKind::Bolt || It->Id!=ETechnique::Fireball) continue;
+                            if (W->Phase==EWeavePhase::Ready && It->GetDistanceTo(M)<900)
+                            {
+                                W->Command(EWeaveCommand::Confirm);
+                                Wait = W->Until+2.f;
+                            }
+                            Returned |= It->Reflected && It->Source==W &&
+                                FVector::DotProduct(It->Velocity,W->Rival->GetActorLocation()-M->GetActorLocation())>0;
+                        }
+                    }
+                    else if (!Vapor)
+                        for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+                            if (It->GetWorld()==World && It->ComponentHasTag(TEXT("ProjectileSteam")))
+                            {
+                                Vapor = true;
+                                break;
+                            }
+                }
+                if (Breach && Cage.IsValid())
+                {
+                    if (Shot == 27)
+                    {
+                        W->Command(EWeaveCommand::Confirm);
+                        TestTrue(TEXT("Breach cast started"), W->Phase == EWeavePhase::Casting);
+                        Wait = W->Until+2.12f;
+                    }
+                    if (Cage->BrokenIce && Shot>45)
+                    {
+                        const int32 I = FMath::CountTrailingZeros(Cage->BrokenIce);
+                        const FVector Exit = FRotator(0,360.f*I/Cage->IceHP.Num(),0).Vector();
+                        if (FVector::Dist2D(M->GetActorLocation(),Cage->GetActorLocation()) < Cage->Radius+145)
+                            M->AddMovementInput(Exit);
+                    }
+                    auto* Arm = M->FindComponentByClass<USpringArmComponent>();
+                    Arm->TargetOffset = (Cage->GetActorLocation()+FVector(0,0,98)-M->GetActorLocation())*.58;
+                }
+                if (Review)
+                {
+                    const FVector Shift = W->Rival->GetActorLocation() - StartAt;
+                    Travel = FMath::Max(Travel, Shift.Size2D());
+                    Rise = FMath::Max(Rise, Shift.Z);
+                    if (auto* Arm = M->FindComponentByClass<USpringArmComponent>(); Arm && Index != 10)
+                    {
+                        const FVector Gap = W->Rival->GetActorLocation() - M->GetActorLocation();
+                        Arm->TargetOffset = FVector(Gap.X * .53, Gap.Y * .53, 55);
+                    }
+                }
                 if (Index == int(ETechnique::MeteorForge) && RainLayers != 31)
                 {
                     for (TObjectIterator<UNiagaraComponent> It; It; ++It)
@@ -389,6 +470,55 @@ bool FSpellReel::RunTest(const FString &Parameters)
                     Wait = W->Now() + .36f;
                     return false;
                 }
+                if (Review)
+                {
+                    UE_LOG(LogTemp, Display, TEXT("Contact %d opponent HP %.0f response %d travel %.1f rise %.1f"),
+                        Index+1, W->Other()->Health(), int(W->Other()->LastImpactSpell), Travel, Rise);
+                    const auto& Profile = W->Impacts->Responses.FindChecked(ETechnique(Index));
+                    const auto& Technique = W->Def(ETechnique(Index));
+                    if (Technique.Damage > 0)
+                    {
+                        TestTrue(*FString::Printf(TEXT("%s hit the target"), *Technique.Label),
+                            W->Other()->LastImpactSpell == Technique.Id);
+                        if ((Technique.Force + Profile.Push) * Profile.ForceScale * Profile.PushSeconds > 15)
+                            TestTrue(*FString::Printf(TEXT("%s moved the target"), *Technique.Label), Travel > 1);
+                        if (Profile.Lift >= 150)
+                            TestTrue(*FString::Printf(TEXT("%s launched the target"), *Technique.Label), Rise > 1);
+                    }
+                    SawJump = false;
+                }
+                if (Route || DuelShot)
+                {
+                    UE_LOG(LogTemp,Display,TEXT("Tempest review %d links %d HP %.0f %.0f"),Index+1,PeakLinks,W->Health(),W->Other()->Health());
+                    TestTrue(TEXT("Linked lightning channels visible"),PeakLinks>=3);
+                    if (DuelShot)
+                        TestTrue(TEXT("Interception prevented both direct hits"),W->Health()==InitialHP.X && W->Other()->Health()==InitialHP.Y);
+                }
+                if (Clash || Route || DuelShot)
+                {
+                    if (Clash && Index==int(ETechnique::Repulse))
+                        TestTrue(TEXT("Fireball returned and hit its caster"),Returned &&
+                            W->Other()->LastImpactSpell==ETechnique::Fireball && W->Health()==InitialHP.X && W->Other()->Health()<InitialHP.Y);
+                    else if (Clash)
+                        TestTrue(TEXT("Steam intercept leaves both fighters unharmed"),Vapor &&
+                            W->Health()==InitialHP.X && W->Other()->Health()==InitialHP.Y);
+                    auto* Arm = M->FindComponentByClass<USpringArmComponent>();
+                    Arm->TargetOffset = FVector::ZeroVector;
+                    Arm->SetAbsolute(false,false,false);
+                    Arm->bUsePawnControlRotation = Arm->bDoCollisionTest = true;
+                    Arm->TargetArmLength = 469;
+                }
+                if (Breach)
+                {
+                    TestTrue(TEXT("Walked through breach while other pillars remain"), Cage.IsValid() &&
+                        FMath::CountBits(Cage->BrokenIce)==1 &&
+                        FVector::Dist2D(M->GetActorLocation(),Cage->GetActorLocation())>Cage->Radius+42);
+                    auto* Arm = M->FindComponentByClass<USpringArmComponent>();
+                    Arm->TargetOffset = FVector::ZeroVector;
+                    Arm->SetAbsolute(false,false,false);
+                    Arm->bUsePawnControlRotation = Arm->bDoCollisionTest = true;
+                    Arm->TargetArmLength = 469;
+                }
                 UE_LOG(LogTemp, Display, TEXT("End film %d frames %d"), Index+1, Shot);
                 Shot = 0;
                 Frame = -1;
@@ -455,15 +585,42 @@ bool FSpellReel::RunTest(const FString &Parameters)
                            Index != 16 && Index != 17 && Index != 23)
                         ++Index;
                 }
-                if (!Rush || !SawJump)
+                if ((!Rush && !Review) || !SawJump)
                 {
                     W->ResetRound(true);
                     W->Other()->ResetRound(true);
                     W->Other()->Enter(P::Neutral);
                     W->Enter(P::Neutral);
                     W->Locked = true;
-                    if (Rush)
+                    if (Rush || Review)
                         SawJump = true;
+                }
+                if (Review)
+                {
+                    const FVector Gap = W->Rival->GetActorLocation() - M->GetActorLocation();
+                    const float Range = Index == 3 || Index == 4 || Index == 13 ? 310.f :
+                        Index == 7 || Index == 23 ? 640.f : Index == 24 ? 1300.f : 830.f;
+                    if (Gap.Size2D() > Range)
+                    {
+                        M->AddMovementInput(Gap.GetSafeNormal2D());
+                        return false;
+                    }
+                    StartAt = W->Rival->GetActorLocation();
+                    Travel = Rise = 0.;
+                    M->GetCharacterMovement()->StopMovementImmediately();
+                    if (auto* Arm = M->FindComponentByClass<USpringArmComponent>())
+                    {
+                        Arm->bUsePawnControlRotation = false;
+                        Arm->bEnableCameraLag = Arm->bDoCollisionTest = false;
+                        Arm->SetAbsolute(false, true, false);
+                        FRotator View = Gap.Rotation();
+                        View.Yaw += Index == 10 ? 0 : 69;
+                        View.Pitch = Index == 10 ? -5 : -11;
+                        Arm->SetWorldRotation(View);
+                        Arm->TargetArmLength = Range * .62f + 350.f;
+                        Arm->TargetOffset = Gap * .54 + FVector(0,0,55);
+                        if (Index == 10) Arm->TargetOffset = FVector::ZeroVector;
+                    }
                 }
                 if (Rush && M->GetDistanceTo(W->Rival.Get()) > 1000)
                 {
@@ -481,6 +638,8 @@ bool FSpellReel::RunTest(const FString &Parameters)
                 }
                 const auto Id = static_cast<ETechnique>(Index);
                 const auto *Art = W->Art(Id);
+                if (!TestTrue(TEXT("Editable impact profile loaded"), W->Impacts && W->Impacts->Responses.Contains(Id)))
+                    return true;
                 if (!TestNotNull(TEXT("Artwork"), Art))
                     return true;
                 if ((W->Def(Id).Schools & 4) != 0)
@@ -580,11 +739,96 @@ bool FSpellReel::RunTest(const FString &Parameters)
                         Setup(W, T::FrozenCircuit, There)->Next = W->Now() + 1.4f;
                     if (Id == T::Shatter || Id == T::ThermalShock)
                         W->Strike(W->Def(T::IceLance), W->Rival->GetActorLocation(), 1.f, true);
+                    if (FParse::Param(FCommandLine::Get(), TEXT("SurfaceReview")))
+                    {
+                        if (Id == T::Repulse)
+                            Opponent->Shoot(T::Fireball,Here + Feet + Axis*820,-Axis,1.f);
+                        if (Id == T::Shatter || Id == T::ThermalShock)
+                        {
+                            auto* Wall = World->SpawnActor<AWeaveForm>();
+                            Wall->Init(Opponent,T::GlacialPrison,EFormKind::Prison,There,3.f);
+                        }
+                        if (Id == T::Fireball)
+                            Setup(Opponent,T::Encroach,There);
+                        if (Id == T::MeteorForge)
+                        {
+                            auto* Wall = World->SpawnActor<AWeaveForm>();
+                            Wall->Init(Opponent,T::GlacialPrison,EFormKind::Prison,There,3.f);
+                        }
+                    }
                     if (Id == T::IceLance)
                         Opponent->Shoot(T::Fireball, There + Feet, -Axis, 1.f);
                 }
                 W->Current = Id;
                 W->Enter(P::Ready, 2);
+                PeakLinks = 0;
+                if (Route)
+                {
+                    const bool Network = Id==ETechnique::ChainDischarge;
+                    const FVector Gap = W->Rival->GetActorLocation()-M->GetActorLocation();
+                    auto* Arm = M->FindComponentByClass<USpringArmComponent>();
+                    Arm->bUsePawnControlRotation = Arm->bDoCollisionTest = false;
+                    Arm->SetAbsolute(false,true,false);
+                    FRotator View = Gap.Rotation();
+                    View.Yaw += 57;
+                    View.Pitch = -33;
+                    Arm->SetWorldRotation(View);
+                    Arm->TargetArmLength = Network ? 1140 : 1080;
+                    Arm->TargetOffset = Gap*.93;
+                    if (Network)
+                    {
+                        Cage = World->SpawnActor<AWeaveForm>();
+                        Cage->Init(W,ETechnique::FrozenCircuit,EFormKind::Field,W->Rival->GetActorLocation()-FVector(0,0,88),4.f);
+                        Cage->Next = W->Now()+3.f;
+                        Wait = W->Now()+3.4f;
+                        Frame = 0;
+                        return false;
+                    }
+                }
+                if (Clash || DuelShot)
+                {
+                    auto* Opp = W->Other();
+                    InitialHP = FVector2D(W->Health(),Opp->Health());
+                    Opp->Locked = true;
+                    Opp->Current = DuelShot && Id==ETechnique::IceLance ? ETechnique::ArcBolt : ETechnique::Fireball;
+                    Opp->Enter(P::Ready,2);
+                    Opp->Command(EWeaveCommand::Confirm);
+                    const FVector Gap = W->Rival->GetActorLocation()-M->GetActorLocation();
+                    auto* Arm = M->FindComponentByClass<USpringArmComponent>();
+                    Arm->bUsePawnControlRotation = Arm->bDoCollisionTest = false;
+                    Arm->SetAbsolute(false,true,false);
+                    FRotator View = Gap.Rotation();
+                    View.Yaw += 72;
+                    View.Pitch = -8;
+                    Arm->SetWorldRotation(View);
+                    Arm->TargetArmLength = Gap.Size()*.62f+330;
+                    Arm->TargetOffset = Gap*.5;
+                    if (Id==ETechnique::Repulse)
+                    {
+                        Wait = W->Now()+2.8f;
+                        Frame = 0;
+                        return false;
+                    }
+                }
+                if (Breach)
+                {
+                    const bool Prison = Id==ETechnique::Shatter;
+                    Cage = World->SpawnActor<AWeaveForm>();
+                    Cage->Init(W->Other(),Prison ? ETechnique::GlacialPrison : ETechnique::FrozenCircuit,
+                        Prison ? EFormKind::Prison : EFormKind::Field,M->GetActorLocation()-FVector(0,0,88),5.f);
+                    Cage->Next = W->Now()+4.f;
+                    auto* Arm = M->FindComponentByClass<USpringArmComponent>();
+                    Arm->TargetArmLength = Prison ? 870 : 1150;
+                    Arm->bUsePawnControlRotation = Arm->bDoCollisionTest = false;
+                    Arm->SetAbsolute(false,true,false);
+                    FRotator View = (W->Rival->GetActorLocation()-M->GetActorLocation()).Rotation();
+                    View.Yaw += 144;
+                    View.Pitch = -49;
+                    Arm->SetWorldRotation(View);
+                    Wait = W->Now()+4.f;
+                    Frame = 0;
+                    return false;
+                }
                 W->Command(EWeaveCommand::Confirm);
                 if (!TestTrue(TEXT("Startup"), W->Phase == P::Casting))
                     return true;

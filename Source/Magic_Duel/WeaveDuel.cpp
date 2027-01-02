@@ -2,6 +2,7 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "ArcaneWeaving.h"
+#include "SpellWorld.h"
 #include "DrawDebugHelpers.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -177,9 +178,20 @@ FVector UArcaneWeaving::Aim() const
         PC->GetPlayerViewPoint(Eye, Rot);
     FHitResult Hit;
     FVector Far = Eye + Rot.Vector() * 6000;
-    if (GetWorld()->LineTraceSingleByChannel(Hit, Eye, Far, ECC_Visibility,
-                                             FCollisionQueryParams(NAME_None, false, Mage())))
-        Far = Hit.ImpactPoint;
+    const FCollisionQueryParams AimQuery(NAME_None, false, Mage());
+    if (GetWorld()->LineTraceSingleByChannel(Hit, Eye, Far, ECC_Visibility, AimQuery))
+    {
+        // A third-person camera can be outside the cage. Don't aim back at
+        // the wall behind the fighter when lining up an exit manually.
+        const auto* Ring = Cast<AWeaveForm>(Hit.GetActor());
+        if (Ring && !Ring->IceHP.IsEmpty() && FVector::DotProduct(Hit.ImpactPoint-P,Rot.Vector()) <= 0)
+        {
+            if (GetWorld()->LineTraceSingleByChannel(Hit, P, Far, ECC_Visibility, AimQuery))
+                Far = Hit.ImpactPoint;
+        }
+        else
+            Far = Hit.ImpactPoint;
+    }
     return (Far - P).GetSafeNormal();
 }
 FVector UArcaneWeaving::TargetPoint(const FTechnique &T) const
@@ -193,6 +205,14 @@ FVector UArcaneWeaving::TargetPoint(const FTechnique &T) const
     if (!Assist && D.Z < -.01f)
         To = D * FMath::Min((double)T.SpeedOrRange, 90 / -D.Z);
     FVector Goal = P + To.GetClampedToMaxSize(T.SpeedOrRange);
+    if (T.Form == EWeaveForm::Ground && T.Id != Tech::MeteorForge)
+    {
+        FHitResult Cover;
+        FCollisionQueryParams Check(SCENE_QUERY_STAT(GroundCover), false, Mage());
+        Check.AddIgnoredActor(Rival);
+        if (GetWorld()->LineTraceSingleByChannel(Cover,P,Goal,ECC_Visibility,Check))
+            Goal = Cover.ImpactPoint + Cover.ImpactNormal * 12;
+    }
     FHitResult Hit;
     FCollisionQueryParams Params(NAME_None, false, Mage());
     Params.AddIgnoredActor(Rival);
@@ -219,7 +239,9 @@ void UArcaneWeaving::SpawnBot()
         GetWorld()->SpawnActor<AMageCharacter>(AMageCharacter::StaticClass(), Best->GetActorTransform(), Params);
     if (!Enemy)
         return;
+    // SpawnActor has already passed the controllerless movement initialization in ACharacter.
     Enemy->GetCharacterMovement()->bRunPhysicsWithNoController = true;
+    Enemy->GetCharacterMovement()->SetDefaultMovementMode();
     Enemy->Weaving->Bot = true;
     Enemy->SetPlayerState(GetWorld()->SpawnActor<AMagePlayerState>());
     Rival = Enemy;
@@ -253,12 +275,17 @@ void UArcaneWeaving::ResetRound(bool NewMatch)
     for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
         if (It->Source == this)
             It->Destroy();
+    ReturnUntil = WallCheckUntil = SlipUntil = NextBurn = NextForceWake = NextSpark = 0;
+    for (TActorIterator<AMageReactiveProp> It(GetWorld()); It; ++It) It->ResetProp();
     UpdateStrokes(true);
     Feedback.Reset();
     if (NewMatch)
         Wins = 0;
     Mage()->CancelSpellPresentation(FGameplayTag::RequestGameplayTag(Active().AnimationTag, false));
     auto *Move = Mage()->GetCharacterMovement();
+    Move->RemoveRootMotionSource(TEXT("SpellPush"));
+    ReactionStart = LastImpactAt = -10;
+    LastImpactSpell = ETechnique::Count;
     Move->RemoveRootMotionSource(TEXT("MageGroundedDodge"));
     Move->RemoveRootMotionSource(TEXT("StormLift"));
     Move->StopMovementImmediately();

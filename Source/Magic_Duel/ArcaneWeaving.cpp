@@ -1,4 +1,6 @@
 #include "ArcaneWeaving.h"
+#include "SpellWorld.h"
+#include "Components/CapsuleComponent.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "DrawDebugHelpers.h"
@@ -45,6 +47,12 @@ using Cmd = EWeaveCommand;
 
 UArcaneWeaving::UArcaneWeaving()
 {
+    static ConstructorHelpers::FObjectFinderOptional<USpellImpactLibrary> ImpactAsset(
+        TEXT("/Game/Spells/DA_SpellImpacts.DA_SpellImpacts"));
+    Impacts = ImpactAsset.Get();
+    static ConstructorHelpers::FObjectFinderOptional<USpellWorldRules> ArenaRules(
+        TEXT("/Game/Spells/DA_SpellWorld.DA_SpellWorld"));
+    WorldRules = ArenaRules.Get();
     auto Asset = [](const FString& Name) {
         return FSoftObjectPath(TEXT("/Game/MyVFX/Fusion/Body/") + Name + TEXT(".") + Name);
     };
@@ -323,6 +331,7 @@ FWeaveRules::FWeaveRules()
 void UArcaneWeaving::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(UArcaneWeaving, SlipUntil);
     DOREPLIFETIME(UArcaneWeaving, Ink);
     DOREPLIFETIME(UArcaneWeaving, Feedback);
     DOREPLIFETIME(UArcaneWeaving, Phase);
@@ -390,6 +399,8 @@ const FInkCue *UArcaneWeaving::Art(ETechnique Spell) const
 void UArcaneWeaving::BeginPlay()
 {
     Super::BeginPlay();
+    if (Mage()->HasAuthority())
+        Mage()->GetCapsuleComponent()->OnComponentHit.AddDynamic(this, &UArcaneWeaving::OnSpellWall);
     Home = Mage()->GetActorTransform();
     Walk = Mage()->GetCharacterMovement()->MaxWalkSpeed;
     Gravity = Mage()->GetCharacterMovement()->GravityScale;
@@ -602,6 +613,7 @@ void UArcaneWeaving::SetMovement()
         Scale = 0;
     if (Chill > Now())
         Scale *= Rules.ChillScale;
+    FSpellWorld::Movement(*this);
     M->MaxWalkSpeed = Walk * Scale;
     if (Air && !InSpellFlight)
     {

@@ -1,6 +1,8 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "../ArcaneWeaving.h"
 #include "../MageCharacter.h"
+#include "../SpellWorld.h"
+#include "Components/BoxComponent.h"
 #include "Editor.h"
 #include "NiagaraComponent.h"
 #include "EngineUtils.h"
@@ -85,7 +87,7 @@ bool FInscriptionNet::RunTest(const FString &)
     Request.GlobalMapOverride = TEXT("/Engine/Maps/Templates/Template_Default");
     Request.bAllowOnlineSubsystem = false;
     GEditor->RequestPlaySession(Request);
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Step = 0,
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Step = 0, Before = 0,
                                                           Deadline = FPlatformTime::Seconds() + 70.]() mutable {
         if (FPlatformTime::Seconds() > Deadline)
         {
@@ -190,7 +192,37 @@ bool FInscriptionNet::RunTest(const FString &)
             if (VisibleSeals(W->Other()->Mage()) != 1)
                 return false;
             TestEqual(TEXT("Remote single merged seal"), VisibleSeals(W->Other()->Mage()), 1);
-            return true;
+            auto* Ring = Host->SpawnActor<AWeaveForm>();
+            Ring->Init(Opp,ETechnique::GlacialPrison,EFormKind::Prison,
+                Authority->GetActorLocation()-FVector(0,0,88),10.f);
+            Before = Ring->GetComponentsByTag(UBoxComponent::StaticClass(),TEXT("PrisonWall")).Num();
+            Step = 6;
+            return false;
+        }
+        if (Step == 6 || Step == 7)
+        {
+            for (TActorIterator<AWeaveForm> It(Remote); It; ++It)
+            {
+                if (It->Kind != EFormKind::Prison) continue;
+                const auto Walls = It->GetComponentsByTag(UBoxComponent::StaticClass(),TEXT("PrisonWall"));
+                const auto Ice = It->GetComponentsByTag(UNiagaraComponent::StaticClass(),TEXT("PrisonIce"));
+                if (Step==6 && Walls.Num()==Before && Ice.Num()==Before)
+                {
+                    for (TActorIterator<AWeaveForm> ServerRing(Host); ServerRing; ++ServerRing)
+                        if (ServerRing->Kind == EFormKind::Prison)
+                            FSpellWorld::Resolve(*S,ETechnique::Shatter,
+                                ServerRing->GetActorLocation()+FVector(ServerRing->Radius,0,88),*ServerRing);
+                    Step = 7;
+                    return false;
+                }
+                if (Step==7 && Walls.Num()==Before-1 && Ice.Num()==Before-1)
+                {
+                    for (auto* Wall : Walls)
+                        TestFalse(TEXT("Remote opening matches server direction"),
+                            CastChecked<UBoxComponent>(Wall)->GetRelativeLocation().GetSafeNormal2D().X > .999);
+                    return true;
+                }
+            }
         }
         return false;
     }));

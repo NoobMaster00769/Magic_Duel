@@ -59,6 +59,7 @@ namespace
 struct FMageMovementLayer
 {
 	FMageMovementPose Style;
+	float Kick = 0, KickForward = 0, KickSide = 0, Brace = 0;
 	float Air = 0, Launch = 0, AirTime = 0, Drive = 0, Dive = 0, Load = 0, Brake = 0;
 	float Landing = 0, ContactAge = 1, ArmFreedom = 1, Forward = 0, Lateral = 0;
 	float DriveX = 1, DriveY = 0, Handedness = 1, EndDrive = 0, Extension = 0;
@@ -75,6 +76,14 @@ struct FMageMovementLayer
 			return;
 		}
 		Style = MageAnimation::GetLibrary(*Mage).MovementPose;
+		const float U = FMath::Clamp((W->Now() - W->ReactionStart) / W->ReactionDuration, 0.f, 1.f);
+		// Fast catch, then settle past the resting pose once. Sample only on the game thread.
+		const float Catch = FMath::SmoothStep(0.f, .16f, U) * (1.f - FMath::SmoothStep(.16f, .78f, U));
+		const float Spring = FMath::SmoothStep(.60f, .78f, U) * (1.f - FMath::SmoothStep(.78f, 1.f, U));
+		Kick = W->ReactionAngle * (Catch - .14f * Spring);
+		KickForward = Kick * W->ReactionAxis.X;
+		KickSide = Kick * W->ReactionAxis.Y;
+		Brace = W->bReceiving ? W->ReactionAngle * Catch : 0.f;
 		const auto& T = W->Active();
 		const float Time = W->Now();
 		const float Elapsed = FMath::Max(0.f, Time - W->Started);
@@ -145,7 +154,7 @@ struct FMageMovementLayer
 		Ease(Brake, EndDrive, Response);
 		Ease(EndDrive, 0.f, Settle * .36f);
 		Ease(Dive, bMove && bDive ? FMath::SmoothStep(.12f, .68f, Progress) : 0.f, Response);
-		bVisible = Style.Strength > 0 && Air + Launch + Drive + Brake + Dive + Load + Landing > .005f;
+		bVisible = Style.Strength > 0 && Air + Launch + Drive + Brake + Dive + Load + Landing + FMath::Abs(Kick) > .005f;
 	}
 
 	void Apply(FCompactPose& Bones) const
@@ -169,10 +178,10 @@ struct FMageMovementLayer
 		const float Wave = FMath::Sin(AirTime * Style.HoverHz * 2.f * PI);
 		const float Lift = Air * (1.f - .55f * FMath::Abs(Forward));
 		const float Pitch = Air * Forward * Style.ForwardLean + Launch * Style.LaunchLean + Dive * Style.DiveLean
-			+ DriveX * (Drive * Style.DriveLean - Brake * Style.BrakeLean) - Load * Style.Windup + Landing * 18.f;
-		const float Roll = Air * Lateral * Style.Bank + DriveY * Drive * Style.DriveLean;
-		const float Twist = Handedness * (Drive * 17.f - Load * 11.f - Brake * 16.f);
-		const float Drop = Style.HipDrop * (.45f * Load + Drive * (.55f + .16f * Extension) + .35f * Brake) + Landing * Style.LandingDrop;
+			+ DriveX * (Drive * Style.DriveLean - Brake * Style.BrakeLean) - Load * Style.Windup + Landing * 18.f + KickForward;
+		const float Roll = KickSide + Air * Lateral * Style.Bank + DriveY * Drive * Style.DriveLean;
+		const float Twist = .32f * Brace + Handedness * (Drive * 17.f - Load * 11.f - Brake * 16.f);
+		const float Drop = .19f * Brace + Style.HipDrop * (.45f * Load + Drive * (.55f + .16f * Extension) + .35f * Brake) + Landing * Style.LandingDrop;
 		Bend(TEXT("pelvis"), 0, 0, 0, Wave * Lift * Style.HoverHeight - Drop);
 		Bend(TEXT("spine_01"), -.62 * Pitch, -.58 * Roll, .55 * Twist);
 		Bend(TEXT("spine_04"), -.38 * Pitch, -.42 * Roll, .45 * Twist);
@@ -190,7 +199,7 @@ struct FMageMovementLayer
 			Bend(Left ? TEXT("calf_l") : TEXT("calf_r"),
 				-1.85 * Fold - .85 * Knee - 15 * Air - 12 * Dive - FMath::Max(0.f, Stride) * .6, 0, 0);
 			Bend(Left ? TEXT("foot_l") : TEXT("foot_r"), .85 * Fold - 16 * Air - 9 * Dive, 0, 0);
-			const float Spread = Air * (Style.ArmSpread + Side * 5 * Wave) + 10 * Dive + 9 * Brake;
+			const float Spread = .52f * Brace + Air * (Style.ArmSpread + Side * 5 * Wave) + 10 * Dive + 9 * Brake;
 			Bend(Left ? TEXT("upperarm_l") : TEXT("upperarm_r"),
 				ArmFreedom * (Air * (-15 - 17 * Forward + Side * 6 * Wave) - Dive * 23
 				- Style.ArmSweep * Drive * (.50 + .50 * Lead + .20 * Extension) + Brake * 18),

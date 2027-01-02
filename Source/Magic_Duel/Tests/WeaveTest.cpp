@@ -1,5 +1,7 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "../ArcaneWeaving.h"
+#include "../SpellWorld.h"
+#include "Components/BoxComponent.h"
 #include "../MageCharacter.h"
 #include "../MageCombatAttributes.h"
 #include "../MageCombatEffect.h"
@@ -503,6 +505,127 @@ bool FWeaveTest::RunTest(const FString &Parameters)
                 Ice->Simulate(.1f);
                 TestTrue(TEXT("Opposing bolts cancel across a long frame"), !IsValid(Ice) && !IsValid(Fire) && IsValid(Friend));
                 Friend->Destroy();
+                // Perpendicular paths cross between frames, with neither endpoint near the other path.
+                for (const bool Miss : {true,false})
+                {
+                    auto* Lance = Spawn(W,T::IceLance,EFormKind::Bolt,Site-FVector(160,0,0));
+                    auto* Ball = Spawn(W->Other(),T::Fireball,EFormKind::Bolt,Site-FVector(0,160,Miss ? 200:0));
+                    Lance->Velocity = FVector(3200,0,0);
+                    Ball->Velocity = FVector(0,3200,0);
+                    Lance->Simulate(.1f);
+                    TestTrue(TEXT("Relative sweep distinguishes a crossing from a near miss"),
+                        IsValid(Lance)==Miss && IsValid(Ball)==Miss);
+                    if (IsValid(Lance)) Lance->Destroy();
+                    if (IsValid(Ball)) Ball->Destroy();
+                }
+                for (const auto Counter : {T::IceLance,T::Fireball,T::ArcBolt})
+                {
+                    auto* Spark = Spawn(W,T::ArcBolt,EFormKind::Bolt,Site-FVector(160,0,0));
+                    auto* IncomingSpell = Spawn(W->Other(),Counter,EFormKind::Bolt,Site+FVector(160,0,0));
+                    Spark->Velocity = FVector(3100,0,0);
+                    IncomingSpell->Velocity = FVector(-1800,0,0);
+                    Spark->Simulate(.1f);
+                    TestTrue(TEXT("Arc intercept consumes opposing projectiles"),!IsValid(Spark) && !IsValid(IncomingSpell));
+                }
+                // A thin wall between two fast shots must win over a predicted clash.
+                auto* CoverRing = Spawn(W,T::GlacialPrison,EFormKind::Prison,Site);
+                const FVector Rim = Site+FVector(CoverRing->Radius,0,100);
+                auto* Inner = Spawn(W,T::IceLance,EFormKind::Bolt,Rim-FVector(112,0,0));
+                auto* Outer = Spawn(W->Other(),T::Fireball,EFormKind::Bolt,Rim+FVector(112,0,0));
+                Inner->Velocity = FVector(1800,0,0);
+                Outer->Velocity = -Inner->Velocity;
+                FSpellWorld::CheckFlights(*Inner,.1f);
+                TestTrue(TEXT("Ice wall separates opposing shots"),IsValid(Inner) && IsValid(Outer));
+                Inner->Destroy();
+                Outer->Destroy();
+                CoverRing->Destroy();
+                TestNotNull(TEXT("Editable world rules"), W->WorldRules.Get());
+                auto *Incoming = Spawn(W->Other(), T::Fireball, EFormKind::Bolt, Site+FVector(100,0,0));
+                Incoming->Velocity = FVector(-1000,0,0);
+                FSpellWorld::Resolve(*W,T::Repulse,Site);
+                TestTrue(TEXT("Pressure redirects enemy bolt once"), Incoming->Reflected &&
+                    Incoming->Source == W && FMath::IsNearlyEqual(Incoming->Velocity.Size(),1000.,.1));
+                FSpellWorld::Resolve(*W->Other(),T::Repulse,Site);
+                TestTrue(TEXT("Cannot ping pong the same shot"), Incoming->Source==W && Incoming->Velocity.X>0);
+                Incoming->Destroy();
+                auto* Network = Spawn(W,T::FrozenCircuit,EFormKind::Field,Site);
+                Network->Next = W->Now()+2;
+                Network->SuppressedUntil = W->Now()+1;
+                FSpellWorld::Relay(*W,T::ChainDischarge,Network->CircuitTips[0],Network);
+                TestTrue(TEXT("Suppression blocks relay"), Network->Next>W->Now());
+                Network->SuppressedUntil = 0;
+                FSpellWorld::Relay(*W,T::ChainDischarge,Network->CircuitTips[0],Network);
+                TestTrue(TEXT("Live node primes pulse"),Network->Next<=W->Now());
+                FSpellWorld::Resolve(*W,T::Shatter,Network->CircuitTips[0],Network);
+                Network->Next = W->Now()+2;
+                FSpellWorld::Relay(*W,T::ChainDischarge,Network->CircuitTips[0],Network);
+                TestTrue(TEXT("Broken node cannot relay"),Network->Next>W->Now());
+                Network->Destroy();
+                // Isolate the prison debris assertion from earlier midair impacts.
+                for (TActorIterator<AWeaveForm> It(World); It; ++It)
+                    if (It->Kind==EFormKind::Fragment) It->Destroy();
+                auto *Barrier = Spawn(W->Other(), T::GlacialPrison, EFormKind::Prison, Site);
+                FSpellWorld::Resolve(*W,T::ThermalShock,Site);
+                TestTrue(TEXT("Thermal Shock opens a local breach"), IsValid(Barrier) &&
+                    Barrier->BrokenIce && FMath::CountBits(Barrier->BrokenIce) <= 3);
+                Barrier->Destroy();
+                for (bool Prison : {true,false})
+                {
+                    auto* Ring = Spawn(W->Other(),Prison ? T::GlacialPrison : T::FrozenCircuit,
+                                       Prison ? EFormKind::Prison : EFormKind::Field,Site);
+                    const FVector From = Site+FVector(0,0,88);
+                    auto Blocked = [&](int32 I) {
+                        const FVector To = From+FRotator(0,360.f*I/Ring->IceHP.Num(),0).Vector()*Ring->Radius*1.4;
+                        FHitResult Hit;
+                        return World->SweepSingleByChannel(Hit,From,To,FQuat::Identity,ECC_Pawn,
+                            FCollisionShape::MakeCapsule(42.f,86.f),FCollisionQueryParams(NAME_None,false,M)) &&
+                            Hit.GetActor()==Ring;
+                    };
+                    TestTrue(TEXT("Closed before hit"), Blocked(0) && Blocked(1));
+                    const FVector Contact = Prison ? From+FVector(Ring->Radius,0,0) : Ring->CircuitTips[0];
+                    const float OtherHP = Ring->IceHP[1];
+                    FSpellWorld::Resolve(*W,T::Shatter,Contact,Ring);
+                    TestTrue(TEXT("Only the targeted section breaks"), IsValid(Ring) && Ring->BrokenIce==1 &&
+                        Ring->IceHP[1]==OtherHP && !Blocked(0) && Blocked(1));
+                    if (!Prison)
+                        TestTrue(TEXT("Only that core and its feed disconnect"), !Ring->IceCores[0].IsValid() &&
+                            Ring->IceCores[1].IsValid() && !Ring->Powered(Contact) && Ring->Powered(Site-FVector(310,0,0)));
+                    FSpellWorld::Resolve(*W,T::Shatter,Contact,Ring);
+                    TestTrue(TEXT("No retarget through gap"), Ring->BrokenIce==1);
+                    Ring->Destroy();
+                }
+                int32 Chips = 0;
+                for (TActorIterator<AWeaveForm> It(World); It; ++It)
+                    if (It->Kind == EFormKind::Fragment)
+                    {
+                        ++Chips;
+                        It->Destroy();
+                    }
+                TestTrue(TEXT("Break produced bounded fragments"), Chips > 0 && Chips <= 24);
+                auto *Patch = Spawn(W->Other(),T::CryoDischarge,EFormKind::Surface,Site);
+                Patch->bIce = true;
+                FSpellWorld::Resolve(*W,T::Fireball,Site);
+                TestFalse(TEXT("Fire melts frost patch"),IsValid(Patch));
+                auto* Prop = World->SpawnActor<AMageReactiveProp>();
+                Prop->SetActorLocation(Site);
+                Prop->Durability = 180;
+                Prop->React(*W,T::IceLance,30);
+                TestTrue(TEXT("Chilled prop uses artist frost"), Prop->Coating && Prop->Coating == W->FrostOverlay);
+                Prop->React(*W,T::Shatter,100);
+                TestTrue(TEXT("Brittle prop fractures"),Prop->Broken);
+                Prop->ResetProp();
+                TestTrue(TEXT("Prop restored on reset"),!Prop->Broken && !Prop->Coating);
+                Prop->Destroy();
+                const float Dry = M->GetCharacterMovement()->GroundFriction;
+                W->Enter(P::Neutral);
+                W->SlipUntil = W->Now()+.2f;
+                FSpellWorld::Movement(*W);
+                TestTrue(TEXT("Ice reduces grip"),M->GetCharacterMovement()->GroundFriction < Dry);
+                W->SlipUntil = 0;
+                FSpellWorld::Movement(*W);
+                TestEqual(TEXT("Grip restored on dry ground"),M->GetCharacterMovement()->GroundFriction,Dry);
+                for (TActorIterator<AWeaveForm> It(World); It; ++It)
+                    if (It->Kind == EFormKind::Fragment) It->Destroy();
             }
             W->Other()->NextThink = W->Now() + 200;
             W->Other()->Bot = false;
@@ -552,12 +675,16 @@ bool FWeaveTest::RunTest(const FString &Parameters)
             TestTrue(TEXT("Live lock-on Arc Bolt actually damaged the rival"), W->Other()->Health() < 1000);
             W->Other()->Enter(P::Neutral);
             W->Other()->Command(C::Dodge);
+            TestTrue(TEXT("Arc Bolt delivered a contact response"), W->Other()->LastImpactSpell == ETechnique::ArcBolt);
+            const float PriorImpact = W->Other()->LastImpactAt;
             float HP = W->Other()->Health();
             W->Strike(W->Def(ETechnique::IceLance), W->Rival->GetActorLocation(), 1, true);
             TestEqual(TEXT("Evasion prevents damage"), W->Other()->Health(), HP);
+            TestEqual(TEXT("Evasion prevents impact"), W->Other()->LastImpactAt, PriorImpact);
             W->Other()->ResetRound(true);
             W->Other()->Enter(P::Neutral);
             W->Strike(W->Def(ETechnique::IceLance), W->Rival->GetActorLocation(), 1, true);
+            TestTrue(TEXT("Centered hit has directional recoil"), !W->Other()->ReactionAxis.IsNearlyZero());
             TestTrue(TEXT("Ice Lance chills"), W->Other()->Chill > W->Now());
             W->Strike(W->Def(ETechnique::ThermalShock), W->Rival->GetActorLocation(), 1, true);
             TestTrue(TEXT("Thermal conversion consumes chill"), W->Other()->Chill == 0 && W->Other()->Health() == 720);

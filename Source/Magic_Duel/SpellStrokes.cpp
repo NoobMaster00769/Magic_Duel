@@ -1,5 +1,6 @@
 #include "ArcaneWeaving.h"
 #include "OrbitArsenalVfx.h"
+#include "ArcBoltLightning.h"
 #include "MageCharacter.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -20,6 +21,29 @@ const FName BurnCoverage(TEXT("BurnCoverage"));
 
 void UArcaneWeaving::MotionInk_Implementation(ETechnique Spell)
 {
+    if (Spell == ETechnique::FlashPropulsion && Mage() && GetNetMode() != NM_DedicatedServer)
+    {
+        // Use actual displacement so an interrupted dash never leaves a bolt through a wall.
+        const FVector Start = Mage()->GetActorLocation();
+        for (int32 Step = 1; Step <= 3; ++Step)
+        {
+            FTimerHandle Sample;
+            GetWorld()->GetTimerManager().SetTimer(Sample, FTimerDelegate::CreateWeakLambda(this, [this, Start, Step, Spell] {
+                const auto* Style = Art(Spell);
+                if (!Mage() || !Style || !Style->Look || !Style->ShowTravel ||
+                    Phase == EWeavePhase::Countdown || Phase == EWeavePhase::Finished)
+                    return;
+                const FVector Head = Mage()->GetActorLocation();
+                const FVector Delta = Head - Start;
+                if (Delta.SizeSquared() < 225. || Delta.Size() > Def(Spell).SpeedOrRange * Def(Spell).Duration + 100.)
+                    return;
+                const FVector Kick = Mage()->GetActorRightVector() * (Step == 2 ? 23. : -19.);
+                const FVector Tail = Head - Delta.GetClampedToMaxSize(Style->Look->LineSpacing);
+                ArcBoltLightning::Pulse(*Mage(), Style->Look->Field, Tail + Kick - FVector(0,0,43),
+                                        Head - Kick, Step == 2 ? 1.f : .68f, Style->BurstWindow * .31f);
+            }), Def(Spell).Duration * Step * .30f, false);
+        }
+    }
     if ((Spell == ETechnique::ImpactDrive || Spell == ETechnique::Ascension) && WarmWind &&
         GetNetMode() != NM_DedicatedServer)
     {

@@ -1,6 +1,7 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "ArcaneWeaving.h"
+#include "SpellWorld.h"
 #include "PyreLight.h"
 #include "Camera/PlayerCameraManager.h"
 #include "ArcBoltLightning.h"
@@ -150,6 +151,19 @@ void FrostFront(UArcaneWeaving& W, const FTechnique& T, FVector Site, float Size
 void UArcaneWeaving::Cue_Implementation(Tech Id, FVector Where)
 {
     auto &T = Def(Id);
+    // Overcharge catches a single sky channel before the sustained body aura takes over.
+    if (Id == Tech::Overcharge && Mage() && GetNetMode() != NM_DedicatedServer)
+    {
+        if (const auto* Style = Art(Id); Style && Style->ShowBurst && Style->Look && Style->Look->Field.System)
+        {
+            const auto& Channel = Style->Look->Field;
+            const FVector Chest = Where + FVector(0, 0, 38);
+            const FVector Crown = Chest + FVector::UpVector * Style->Look->LineSpacing * 5.;
+            ArcBoltLightning::Pulse(*Mage(), Channel, Crown, Chest, 1.f, Style->BurstWindow * .29f);
+            ArcBoltLightning::Pulse(*Mage(), Channel, FMath::Lerp(Crown, Chest, .73f),
+                                    Chest + Mage()->GetActorRightVector() * 68., .37f, Style->BurstWindow * .19f);
+        }
+    }
     if (Id == Tech::ThunderDive)
         DiveImpact(Where);
     if (Id == Tech::PlasmaLance)
@@ -281,6 +295,7 @@ AWeaveForm *UArcaneWeaving::FieldAt(FVector Site, Tech Cast) const
         const bool Combo = Own && ((Cast == Tech::ChainDischarge && Rules.ConductCircuit && FieldId == Tech::FrozenCircuit) ||
                                     (Cast == Tech::Grasp && Rules.VortexFieldPull > 1.f &&
                                      (FieldId == Tech::InfernoField || FieldId == Tech::Encroach || FieldId == Tech::FrozenCircuit)));
+        if (FieldId == Tech::FrozenCircuit && (!It->Powered(Site) || It->SuppressedUntil > Now())) continue;
         if (!Counter && !Combo)
             continue;
         const double D = FVector::Distance(It->GetActorLocation(), Site);
@@ -324,6 +339,9 @@ void UArcaneWeaving::Release()
     Enter(PhaseType::Recovery, T.Recovery);
     const FVector P = Mage()->GetActorLocation();
     FVector Dir = Aim(), Hand = P + Dir * 55;
+    const auto* Library = Impacts ? Impacts.Get() : GetDefault<USpellImpactLibrary>();
+    if (const auto* Response = Library->Responses.Find(Id); Response && Response->CastRecoilDegrees > 0)
+        Recoil(-Dir.GetSafeNormal2D(), Response->CastRecoilDegrees, Response->RecoverySeconds * .8f, true);
     if (T.Look)
         Mage()->GetCastingHandOrigin(*T.Look, Dir, Hand);
     Mage()->PlaySpellPresentation(FGameplayTag::RequestGameplayTag(T.AnimationTag, false), Dir, T.Look, T.CastAnimation,
@@ -363,6 +381,8 @@ void UArcaneWeaving::Release()
     }
     if (T.Form == EWeaveForm::Dash || Id == Tech::ThunderDive)
     {
+        NextForceWake = 0;
+        if (Id == Tech::FlashPropulsion) FSpellWorld::Resolve(*this,Id,P);
         if (Art(Id) && Id == Tech::FlashPropulsion)
             Cue(Id, P);
         Direction = Dir.GetSafeNormal2D();
@@ -387,6 +407,18 @@ void UArcaneWeaving::Release()
         Charge = Time + T.Duration;
         break;
     case Tech::Ascension:
+        FSpellWorld::Resolve(*this, Id, P);
+        if (auto* Victim = Other(); Victim && FSpellWorld::Rules(*this).UpdraftLift > 0 &&
+            Mage()->GetDistanceTo(Rival) <= 250 &&
+            Victim->ASC() && !Victim->ASC()->HasMatchingGameplayTag(MageTags::DodgeInvulnerable) &&
+            Victim->Mage()->GetCharacterMovement()->IsMovingOnGround() &&
+            FSpellWorld::Clear(*this, P, Rival->GetActorLocation()))
+        {
+            auto* Movement = Victim->Mage()->GetCharacterMovement();
+            Movement->SetMovementMode(MOVE_Falling);
+            Movement->Velocity.Z = FSpellWorld::Rules(*this).UpdraftLift;
+            Victim->Recoil((Rival->GetActorLocation()-P).GetSafeNormal2D(),10,.3f,false);
+        }
         FloatEnd = Time + T.Duration;
         SetMovement();
         Mage()->GetCharacterMovement()->Velocity.Z = T.SpeedOrRange;
@@ -408,24 +440,18 @@ void UArcaneWeaving::Release()
     }
     case Tech::Repulse:
         Dispel(Id, P);
-        for (TActorIterator<AWeaveForm> F(GetWorld()); F; ++F)
-            if (F->Kind == EFormKind::Bolt && F->Source != this && Def(F->Id).Deflectable && !F->Reflected &&
-                F->GetDistanceTo(Mage()) < T.Radius)
-            {
-                F->Reflected = true;
-                F->Source = this;
-                F->SetOwner(Mage());
-                F->Velocity = Dir * F->Velocity.Size();
-            }
+        FSpellWorld::Resolve(*this, Id, P);
         Strike(T, P);
         break;
     case Tech::Grasp:
     case Tech::Eruption:
+        FSpellWorld::Resolve(*this, Id, Point);
         Strike(T, Point);
         Impact(Id, Point);
         return;
     case Tech::FrostNova:
         Dispel(Id, P);
+        FSpellWorld::Resolve(*this, Id, P);
         Strike(T, P);
         break;
     case Tech::ChainDischarge:
@@ -433,9 +459,33 @@ void UArcaneWeaving::Release()
         FHitResult Hit;
         FCollisionQueryParams Params(NAME_None, false, Mage());
         FVector End = P + Dir * T.SpeedOrRange;
-        TOptional<FVector> Relay;
-        if (GetWorld()->SweepSingleByChannel(Hit, P, End, FQuat::Identity, ECC_Visibility,
-                                             FCollisionShape::MakeSphere(T.HitRadius), Params))
+        const bool Blocked = GetWorld()->SweepSingleByChannel(Hit, P, End, FQuat::Identity, ECC_Visibility,
+                                             FCollisionShape::MakeSphere(T.HitRadius), Params);
+        if (Id == Tech::Shatter)
+        {
+            // Orbiting shards can intercept a fracture ray without stopping their owner's shots.
+            AWeaveForm* Shard = nullptr;
+            double Closest = Blocked ? Hit.Distance : T.SpeedOrRange;
+            for (TActorIterator<AWeaveForm> It(GetWorld()); It; ++It)
+            {
+                if (It->Kind != EFormKind::Orbit || It->Source == this) continue;
+                const FVector Gap = It->GetActorLocation()-P;
+                const double Along = FVector::DotProduct(Gap,Dir);
+                if (Along > 0 && Along < Closest && (Gap-Dir*Along).Size() < T.HitRadius+24)
+                {
+                    Closest = Along;
+                    Shard = *It;
+                }
+            }
+            if (Shard)
+            {
+                End = Shard->GetActorLocation();
+                if (T.Look) Mage()->PlayVisualLine(*T.Look,Hand,End);
+                FSpellWorld::Shatter(*Shard,End);
+                return;
+            }
+        }
+        if (Blocked)
         {
             End = Hit.ImpactPoint;
             if (Hit.GetActor() == Rival)
@@ -443,32 +493,12 @@ void UArcaneWeaving::Release()
             if (auto *F = Cast<AWeaveForm>(Hit.GetActor()))
             {
                 if (Id == Tech::Shatter)
-                {
                     Strike(T, F->GetActorLocation());
-                    F->Destroy();
-                }
-                else
-                {
-                    F->Integrity -= T.Damage;
-                    if (F->Integrity <= 0)
-                        F->Destroy();
-                    if (Rival && F->GetDistanceTo(Rival) < T.Radius)
-                    {
-                        Strike(T, End, Rules.ChainScale * Scale, true);
-                        Relay = Rival->GetActorLocation();
-                    }
-                }
             }
         }
-        if (Id == Tech::ChainDischarge)
-            if (auto *Network = FieldAt(End, Id))
-            {
-                // Advance one normal pulse. Simulate still checks the lanes, invulnerability and damage cap.
-                Network->Next = Time;
-                Cue(Tech::FrozenCircuit, Network->GetActorLocation());
-            }
+        if (Hit.bBlockingHit) FSpellWorld::Resolve(*this,Id,End,Hit.GetActor());
         if (T.Look && Id == Tech::ChainDischarge)
-            ChainStrike(Hand, End, Relay.IsSet(), Relay.Get(FVector::ZeroVector));
+            ChainStrike(Hand, End, false, FVector::ZeroVector);
         else if (T.Look)
             Mage()->PlayVisualLine(*T.Look, Hand, End);
         Impact(Id, End);
@@ -552,13 +582,20 @@ void UArcaneWeaving::Simulate(float Dt)
         float Alpha = FMath::Clamp((Now() - Takeoff) / FMath::Max(.01f, T.Duration), 0.f, 1.f);
         FVector Delta = FMath::Lerp(Origin, Destination + FVector(0, 0, 90), Alpha) +
                         FVector(0, 0, 4 * Rules.DiveHeight * Alpha * (1 - Alpha)) - P;
-        Mage()->AddActorWorldOffset(Delta, true);
+        FHitResult Stop;
+        Mage()->AddActorWorldOffset(Delta, true, &Stop);
+        Finish |= Stop.bBlockingHit && Stop.ImpactNormal.Z < .6;
     }
     else if (!Finish)
     {
         FHitResult Block;
         Mage()->AddActorWorldOffset(Direction * T.SpeedOrRange * FMath::Min(Dt, MotionEnd - Now()), true, &Block);
         Finish = Block.bBlockingHit;
+        if (Current == Tech::CometRush && Now() >= NextForceWake)
+        {
+            NextForceWake = Now()+FSpellWorld::Rules(*this).TrailSpacing/FMath::Max(1.f,T.SpeedOrRange);
+            FSpellWorld::Resolve(*this,Current,Mage()->GetActorLocation(),nullptr,true);
+        }
         if (!HitDash && Rival && Mage()->GetDistanceTo(Rival) < T.Radius)
         {
             Strike(T, Mage()->GetActorLocation(),
@@ -580,6 +617,7 @@ void UArcaneWeaving::Simulate(float Dt)
                                FMath::Clamp(float(Origin.Z - Destination.Z) / FMath::Max(1.f, Rules.DiveHeight), 0.f,
                                             1.f) /
                                FMath::Max(1.f, T.Damage));
+            FSpellWorld::Resolve(*this,Current,Mage()->GetActorLocation());
             Impact(Current, Mage()->GetActorLocation());
             Enter(PhaseType::Recovery, T.Recovery);
         }
@@ -594,10 +632,11 @@ void UArcaneWeaving::ProjectileHit(Tech Id, FVector Where, bool Direct, float Sc
 }
 void UArcaneWeaving::Strike(const FTechnique &T, FVector Center, float Scale, bool Direct)
 {
-    if (!IsValid(Rival) || !ASC())
+    if (!Mage()->HasAuthority() || !IsValid(Rival) || !ASC())
         return;
     FVector Delta = Rival->GetActorLocation() - Center;
-    if (!Direct && Delta.Size() > T.Radius + 35)
+    if (!Direct && (Delta.Size() > T.Radius + 35 ||
+        !FSpellWorld::Clear(*this, Center + FVector(0,0,24), Rival->GetActorLocation())))
         return;
     auto *Target = Other();
     if (Target && (Target->Phase == PhaseType::Countdown || Target->Phase == PhaseType::Finished))
@@ -628,21 +667,5 @@ void UArcaneWeaving::Strike(const FTechnique &T, FVector Center, float Scale, bo
         if (Id == Tech::FrostNova)
             Target->Interrupt(Rules.StaggerTime);
     }
-    if (T.Force > 0)
-    {
-        FVector Push = Delta.GetSafeNormal2D();
-        if (Id == Tech::Grasp)
-            Push = Delta.Size2D() < 100 ? (Mage()->GetActorLocation() - Rival->GetActorLocation()).GetSafeNormal2D()
-                                        : -Push;
-        float Strength = T.Force;
-        if (Id == Tech::Grasp)
-            if (auto *Trap = FieldAt(Center, Id))
-            {
-                const FVector Toward = Trap->GetActorLocation() - Rival->GetActorLocation();
-                Push = Toward.GetSafeNormal2D();
-                Strength *= FMath::Clamp(Rules.VortexFieldPull, 1.f, 2.f) * FMath::Min(1.f, float(Toward.Size2D()) / 180.f);
-                Cue(Tech::Grasp, Trap->GetActorLocation());
-            }
-        Target->Mage()->LaunchCharacter(Push * Strength + FVector(0, 0, Id == Tech::Eruption ? 420 : 155), true, true);
-    }
+    ApplySpellImpact(T, *Target, Center, Scale, Convert);
 }

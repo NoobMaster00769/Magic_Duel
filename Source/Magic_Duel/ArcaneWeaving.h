@@ -45,6 +45,33 @@ enum class ETechnique : uint8
     SteamVeil,
     Count UMETA(Hidden)
 };
+USTRUCT(BlueprintType)
+struct FSpellResponse
+{
+    GENERATED_BODY()
+    // Horizontal velocity in cm/s. Added to the technique's Force before scaling.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="1500")) float Push = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="2")) float ForceScale = 1;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax=".45")) float PushSeconds = .12f;
+    // Vertical takeoff speed in cm/s. Only a grounded opponent can be launched.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="700")) float Lift = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="32")) float BendDegrees = 12;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin=".1", ClampMax=".8")) float RecoverySeconds = .3f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="15")) float CastRecoilDegrees = 3;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="1")) float RepeatScale = .4f;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="2")) float RepeatWindow = .45f;
+};
+
+UCLASS(BlueprintType)
+class USpellImpactLibrary : public UDataAsset
+{
+    GENERATED_BODY()
+  public:
+    USpellImpactLibrary();
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<ETechnique, FSpellResponse> Responses;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="1", ClampMax="1.6")) float ChillBreakScale = 1.24f;
+};
+
 UENUM(BlueprintType)
 enum class EWeavePhase : uint8
 {
@@ -555,6 +582,28 @@ class UArcaneWeaving : public UActorComponent
 
   private:
     friend class FWeaveTest;
+    friend struct FSpellWorld;
+    UPROPERTY(EditDefaultsOnly, Category="Combat") TObjectPtr<class USpellWorldRules> WorldRules;
+    UFUNCTION(NetMulticast, Unreliable) void Conduct(FVector_NetQuantize From, FVector_NetQuantize To);
+    UFUNCTION(NetMulticast, Unreliable) void Vaporize(FVector_NetQuantize At, FVector_NetQuantizeNormal ClashAxis);
+    UFUNCTION(NetMulticast, Unreliable) void ArcClash(FVector_NetQuantize At, FVector_NetQuantizeNormal Axis, ETechnique OtherSpell);
+    float ReturnUntil = 0;
+    float NextForceWake = 0, NextBurn = 0, NextSpark = 0;
+    bool bSliding = false;
+    float DryFriction = 0, DryBrake = 0;
+    UPROPERTY(Replicated) float SlipUntil = 0;
+    float WallCheckUntil = 0;
+    UFUNCTION() void OnSpellWall(UPrimitiveComponent* BodyPart, AActor* Obstacle, UPrimitiveComponent* ObstaclePart,
+                                 FVector Impulse, const FHitResult& Contact);
+    friend struct FMageMovementLayer;
+    UPROPERTY(EditDefaultsOnly, Category="Combat") TObjectPtr<USpellImpactLibrary> Impacts;
+    void ApplySpellImpact(const FTechnique& T, UArcaneWeaving& Victim, FVector Center, float Power, bool bConvert);
+    UFUNCTION(NetMulticast, Unreliable) void Recoil(FVector_NetQuantizeNormal RecoilDirection, float Degrees, float Seconds, bool bCaster);
+    FVector ReactionAxis = FVector::ZeroVector;
+    float ReactionStart = -10, ReactionDuration = .3f, ReactionAngle = 0;
+    bool bReceiving = false;
+    float LastImpactAt = -10;
+    ETechnique LastImpactSpell = ETechnique::Count;
     UPROPERTY(EditDefaultsOnly, Category="Presentation|Tempest")
     TObjectPtr<class UStormflightVfx> StormStyle;
     void UpdateStormflight();
@@ -709,7 +758,9 @@ enum class EFormKind : uint8
     Orbit,
     Meteor,
     Wave,
-    Trail
+    Trail,
+    Fragment,
+    Surface
 };
 UCLASS()
 class AWeaveForm : public AActor
@@ -720,7 +771,6 @@ class AWeaveForm : public AActor
     UPROPERTY(Replicated) ETechnique Id = ETechnique::ArcBolt;
     UPROPERTY(Replicated) EFormKind Kind = EFormKind::Bolt;
     UPROPERTY(Replicated) float Radius = 20;
-    UPROPERTY(Replicated) float Integrity = 0;
     UPROPERTY() TObjectPtr<UArcaneWeaving> Source;
     FVector Velocity = FVector::ZeroVector, Start = FVector::ZeroVector;
     UPROPERTY(Replicated) FVector Goal = FVector::ZeroVector;
@@ -736,6 +786,16 @@ class AWeaveForm : public AActor
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &Props) const override;
 
   private:
+    friend struct FSpellWorld;
+    friend class FWeaveTest;
+    UPROPERTY(Replicated) bool bIce = false;
+    UPROPERTY(Replicated) float SuppressedUntil = 0;
+    float NextContact = 0;
+    float NextTrack = 0;
+    int32 Bounces = 0;
+    FVector FieldDrift = FVector::ZeroVector;
+    float MaxFieldRadius = 0, ClearedRadius = 0;
+    FVector ClearedAt = FVector::ZeroVector;
     void ShowMeteor();
     void UpdateArcWake(const FVector& Previous);
     void UpdatePlasmaWake(const FVector& Previous);
@@ -746,7 +806,18 @@ class AWeaveForm : public AActor
     void StartBlizzard();
     void StartVeil(UNiagaraSystem* Cloud);
     virtual void Destroyed() override;
-    void BuildCircuitWall();
+    friend class FSpellReel;
+    UPROPERTY(ReplicatedUsing=RefreshIce) uint32 BrokenIce = 0;
+    UFUNCTION() void RefreshIce();
+    uint64 FlightFrame = MAX_uint64;
+    uint32 RemovedIce = 0;
+    TArray<float> IceHP;
+    TArray<TWeakObjectPtr<class UBoxComponent>> IceWalls, IceCores;
+    TArray<TWeakObjectPtr<UNiagaraComponent>> IceCrowns;
+    bool Standing(int32 I) const { return IceHP.IsValidIndex(I) && !(BrokenIce & (1u << I)); }
+    void BuildIce();
+    int32 Sector(FVector Point) const;
+    bool Powered(FVector Point) const;
     void FlashCircuit(bool Pulse);
     float CircuitFlashTime = -100.f;
     TArray<FVector> CircuitFeet;

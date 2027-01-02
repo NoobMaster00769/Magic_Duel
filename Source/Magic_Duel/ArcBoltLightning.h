@@ -30,6 +30,18 @@ namespace ArcBoltLightning
         return Part;
     }
 
+    inline void Pulse(AActor& Owner, const FMageNiagaraLook& Channel, FVector A, FVector B, float Weight, float Seconds)
+    {
+        if (!Channel.System || Channel.Scale <= 0 || FVector::DistSquared(A, B) < 25.)
+            return;
+        auto* Part = Strike(Owner, Channel.System, A, B, Channel.Scale * Weight);
+        Part->AdvanceSimulation(2, 1.f / 60.f);
+        FTimerHandle End;
+        Owner.GetWorldTimerManager().SetTimer(End, FTimerDelegate::CreateWeakLambda(Part, [Part] {
+            Part->DestroyComponent();
+        }), FMath::Clamp(Seconds, .04f, .28f), false);
+    }
+
     inline void Contact(AActor& Owner, const UMageSpellVfx& Look, const FVector& Site, float Window)
     {
         const FVector Forward = (Site - Owner.GetActorLocation()).GetSafeNormal2D();
